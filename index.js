@@ -2,7 +2,7 @@
  * 게임이 아니다: 게이지·레벨·알림·재촉이 없다. 그림은 "뽑기"를 누를 때만 만든다. */
 
 const MODULE = 'at_home';
-const VERSION = '0.15.0';
+const VERSION = '0.15.1';
 const PROMPT_KEY = 'at_home_state';
 const MAX_JOBS = 2;
 const ctx = () => SillyTavern.getContext();
@@ -1165,10 +1165,10 @@ function albumHtml(h) {
     return `<div class="ah-sub"><b>앨범</b>${btn('gen', '사진 만들기', 'ah-pill', 'data-kind="free"')}${btn('upload', '사진 올리기', 'ah-pill')}</div>
     <div class="ah-who ah-who4">${[['all', '전체'], ['char', whoName('char')], ['user', whoName('user')], ['both', '같이']].map(([k, v]) => btn('albumWho', esc(v), `ah-whob ${k === w ? 'ah-sel' : ''}`, `data-val="${k}"`)).join('')}</div>
     <div class="ah-filters">${Object.entries(filters).map(([k, v]) => btn('filter', v, `ah-fchip ${k === f ? 'ah-sel' : ''}`, `data-f="${k}"`)).join('')}</div>
-    ${list.length ? `<div class="ah-album">${list.map(e => `<div role="button" tabindex="0" class="ah-shot" data-act="shot" data-id="${e.id}">
+    ${list.length ? `<div class="ah-album">${[0, 1].map(col => `<div class="ah-acol">${list.filter((e, n) => n % 2 === col).map(e => `<div role="button" tabindex="0" class="ah-shot" data-act="shot" data-id="${e.id}">
         ${e.status === 'done' && e.file ? `<img loading="lazy" decoding="async" src="${src(e.file)}" alt="${esc(e.caption)}">` : `<div class="ah-hold ${shape(e)}"></div>`}
         ${e.status === 'pending' ? '<span class="ah-wait">뽑는 중…</span>' : ''}
-        ${e.reference ? '<span class="ah-tag">기준</span>' : whoOf(e) === 'both' ? '<span class="ah-tag">같이</span>' : ''}${e.status === 'done' && e.file ? favStar(e) : ''}</div>`).join('')}</div>`
+        ${e.reference ? '<span class="ah-tag">기준</span>' : whoOf(e) === 'both' ? '<span class="ah-tag">같이</span>' : ''}${e.status === 'done' && e.file ? favStar(e) : ''}</div>`).join('')}</div>`).join('')}</div>`
         : `<div class="ah-empty">${f === 'ref' ? '기준 사진이 없어요.<br>집 화면 맨 위의 얼굴 칸을 눌러 넣으면 얼굴이 유지돼요.' : f === 'fav' ? '즐겨찾기한 게 없어요.' : w === 'both' ? '같이 찍은 사진이 아직 없어요.<br>사진 만들기에서 "둘 다"를 고르면 여기 모여요.' : '아직 한 장도 없어요.<br>뽑은 그림과 올린 사진이 여기 모여요.'}</div>`}`;
 }
 
@@ -1487,12 +1487,10 @@ function genFormHtml(h, kind, id) {
                 ${items.length ? pickHtml('wear_' + k, items, sel) : '<div class="ah-dim">옷장이 비어 있어요. 시트에 적힌 차림으로 그려요.</div>'}</div>`;
         };
         const thingRows = ['char', 'user'].map(k => { const hh = peekHouse(k); return [k, hh ? [...hh.books, ...hh.room].filter(here) : []]; }).filter(r => r[1].length);
-        const recent = [...h.meals].sort((a, b) => b.created_at - a.created_at).slice(0, 4);
         body = `<span class="ah-lbl">누가</span>${chipsHtml('cast', [['char', whoName('char')], ['user', whoName('user')], ['both', '둘 다'], ['none', '사람 없이']], cast0)}
             <div class="ah-dim">기준 사진: ${esc(whoName('char'))} ${faces(null, 'char').length}장 · ${esc(whoName('user'))} ${faces(null, 'user').length}장. 없는 쪽은 글 묘사로만 그려요.</div>
             ${wearRow('char')}${wearRow('user')}
             <label>한 일 · 장면 (사람이 나오면 비워도 됨)<textarea class="ah-in" name="note" rows="3">${esc(pre.note)}</textarea></label>
-            ${recent.length ? `<div class="ah-tchips">${recent.map(m => btn('pickEntry', esc(clip(m.text, 16) || TYPES[typeOf(m)][0]), `ah-link ${pre.id === m.id ? 'ah-sel' : ''}`, `data-id="${m.id}" title="일기에 남긴 기록으로 채우기"`)).join('')}</div>` : ''}
             <div class="ah-dim ah-entrynote ${pre.id ? '' : 'ah-gone'}">일기에 남긴 기록으로 그려요. 붙인 사진이 있으면 ${refsOk() ? '참고로 같이 보내고' : '이 API로는 보내지 못하고'}, 뽑은 사진은 그 기록에 붙어요.</div>
             ${thingRows.map(([k, list]) => `<span class="ah-lbl">${esc(whoName(k))}의 물건·가구 (●는 사진을 참고로 보냄)</span>${pickHtml('items', list, [])}`).join('')}
             <span class="ah-lbl">어디서</span>${chipsHtml('place', [['', '적은 대로'], ['char', `${whoName('char')}의 집`], ['user', `${whoName('user')}의 집`]], '')}
@@ -1747,15 +1745,6 @@ async function act(name, el, fromSheet = false) {
         case 'outfit': openSheet(outfitFormHtml(h)); return;
         case 'item': openSheet(itemSheetHtml(h, d.id), ['item', d.id]); return;
         case 'shot': if (d.id) openSheet(shotSheetHtml(h, d.id), ['shot', d.id]); return;
-        case 'pickEntry': {
-            const m = h.meals.find(x => x.id === d.id); if (!m || !sheet) return;
-            st.genPreset = { ...(st.genPreset || {}), id: m.id, extra: m.photo || m.ref || null };
-            const ta = sheet.el.querySelector('[name="note"]'); if (ta) ta.value = m.text || '';
-            sheet.el.querySelector(`[data-group="cast"] [data-val="${whoMeal(m)}"]`)?.click();
-            sheet.el.querySelectorAll('[data-act="pickEntry"]').forEach(x => x.classList.toggle('ah-sel', x === el));
-            sheet.el.querySelector('.ah-entrynote')?.classList.remove('ah-gone');
-            return;
-        }
         case 'gen': st.genPreset = d.frame ? { frame: d.frame } : null; openSheet(genFormHtml(h, d.kind, d.id)); return;
         case 'genEntry': { const m = h.meals.find(x => x.id === d.id); if (!m) return; st.genPreset = { id: m.id, note: m.text, cast: whoMeal(m), extra: m.photo || m.ref || null }; openSheet(genFormHtml(h, 'free')); return; }
         case 'faceGen': {
