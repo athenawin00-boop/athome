@@ -2,7 +2,7 @@
  * 게임이 아니다: 게이지·레벨·알림·재촉이 없다. 그림은 "뽑기"를 누를 때만 만든다. */
 
 const MODULE = 'at_home';
-const VERSION = '0.9.0';
+const VERSION = '0.10.0';
 const PROMPT_KEY = 'at_home_state';
 const MAX_JOBS = 2;
 const ctx = () => SillyTavern.getContext();
@@ -22,6 +22,12 @@ const DEFAULTS = {
     geminiModel: 'gemini-3.1-flash-image',
     theme: 'auto',
     writer: true,
+    naiModel: 'nai-diffusion-4-5-full',
+    naiNegative: 'lowres, bad anatomy, bad hands, extra digits, fewer digits, text, watermark, signature, jpeg artifacts, blurry, worst quality',
+    naiQuality: 'masterpiece, best quality, very aesthetic, absurdres',
+    naiSteps: 28,
+    naiScale: 5,
+    styleMoved: false,
     quickButton: true,
     archive: [],
     compatKey: '',
@@ -31,7 +37,7 @@ const DEFAULTS = {
     compatEdits: false,
     autoSeed: true,
     saveFormat: 'webp',
-    styleMode: 'semi',
+    styleMode: 'natural',
     styleManual: '',
     writerChat: true,
     fixed: {},
@@ -44,6 +50,7 @@ const DEFAULTS = {
 const MODELS = {
     openai: [['gpt-image-2.6-flare', 'GPT Image 2.6 Flare (빠름)'], ['gpt-image-2.6-sunburst', 'GPT Image 2.6 Sunburst (정밀)'], ['gpt-image-2.5-flare', 'GPT Image 2.5 Flare'], ['gpt-image-2.5-sunburst', 'GPT Image 2.5 Sunburst'], ['gpt-image-2', 'GPT Image 2']],
     compat: [],
+    nai: [['nai-diffusion-4-5-full', 'NAI Diffusion V4.5 Full'], ['nai-diffusion-4-5-curated', 'NAI Diffusion V4.5 Curated'], ['nai-diffusion-4-full', 'NAI Diffusion V4 Full'], ['nai-diffusion-3', 'NAI Diffusion Anime V3']],
     gemini: [['gemini-3.1-flash-image', 'Nano Banana 2'], ['gemini-3.1-flash-lite-image', 'Nano Banana 2 Lite (싸고 빠름)'], ['gemini-3-pro-image', 'Nano Banana Pro'], ['gemini-2.5-flash-image', 'Nano Banana (예전 모델)']],
 };
 // 고정 프롬프트: 시점과 화질은 여기서 정하고, 상황·묘사·배경은 모델이 써서 뒤에 붙인다
@@ -55,12 +62,22 @@ const FIXED_DEFAULTS = {
 const OLD_QUALITY = 'High quality, detailed illustration with coherent lighting and a clean composition. No text, no captions, no watermark, no interface elements.';   // v0.4까지의 기본값(그림체가 섞여 있었다). 그대로 쓰던 사람만 새 기본값으로 바꾼다
 // 그림체: 자동(셋 중 하나) 또는 수동(직접 적기)
 const STYLES = {
+    natural: ['기본', 'Realistic smartphone photo of a real, lived-in place or thing: natural available light, no flash, not a showroom, not an advertisement.'],
     semi: ['반실사', 'Semi-realistic digital painting: realistic proportions and lighting, painterly rendering, soft detailed textures.'],
     real: ['실사', 'Photorealistic photograph: natural light, true-to-life materials and skin texture, realistic depth of field, as if shot on a full-frame camera.'],
     anime: ['애니메이션풍', 'Anime-style illustration: clean line art, cel shading, expressive but harmonious colours.'],
     manual: ['수동', ''],
 };
-function styleText(h) { return [S.styleMode === 'manual' ? S.styleManual : (STYLES[S.styleMode] || STYLES.semi)[1], h?.settings.style].filter(Boolean).join(' '); }
+// 기본 그림체에서 사람이 나오는 그림에 쓰는 문장. 화면·앨범·프롬프트 창에는 아래 표시만 보이고, 보낼 때만 풀어 넣는다
+const HIDDEN = {"a": "CislKCQqbzokKjw+JiA9aj8tJishaSgybCxuKTsjLiIpbiAnaipsICErLDglbD4jLjs+OyQiICpnanp8fWtvOSIkOCI8KigmIj85JyxpJiI6KGMuKj4iIyNuPyElPyMqPC45IjJgbQAAHWoKBW0vPT1kaw1tKSonPyIiKG46JzokPygqbyQlJikjOm8vOCQhbSE9LSMlLT83by0rIiA0biMgLC52bQAAHWoqbD0mID0lOCQiITtlagUDGW4uJ2oqKDsrPT0jOCkgKyE9ZmsCAhpvKGotPiwpPSgkKCltLytpOiQ/OSs9ZWoFAxluLmknKissNCYnL2spKSc7JjgiLSFgbx0iLmw+Oy0jLyg4bSogLDlrIiI6byIkJDttL28uJSQobT4nJj4kbCQ9bysvIiIqbjsoIS4ibS8hLWo4JSA+IzBqJyMiJTxpJCo4ODwuJSYybCohIC1kawIsOjo7KydsISE4ZCEuNW0vOSgjJy0vIippJiIrJTpjaQQEbCsiLjoiZWwAISAtM2suODpvKiYuLT9gbxomIislOiMwaj8lIToqLWoqIioiKmdqAiI+Oi4uOCohbS89KiIiOihuLiw5PyQoOiYqZA==", "b": "AAcbAx8aDgcecWw4PSppPiMpbS87PSsoJCgqbzsvLSk/KyEqL2s8JSE7JjlrLT5uOyEvaxwfBwIIGBJsOyc8PCsnbC8vPCA5ZWwLLyY9Ii05ISI2aTo5KT4rPT8vayksLSdpOi4+PiEhbjlrKiwtJigmaz85PDoqPj4+KGJvLDMubD4mLjkvZ2wjITwsZmsgJD48ZWojLSQ8PD0zJyltLyEtajgnJCBvPSUlKWNuGyEvMmwgOzw9aiggKC89JTNrPig9KiQoJyltOicsajkpKys9LCQoKT5ibwcFH2wsbigsJC4+JC1vCANrKiwtKmdqDyNtICA9ajkpKSs8IC0lbCwgNiYkLmwkIDsmaipsKScpLy85KSM6bzkvOT8iIGE=", "c": "Gy8qICQ9OyApayAkOCpkKyg4JCEhaTkmLT86PyElJSltPicmPiRgbS0jLCslbD4mLjs6ayoiLTo6aiQibTonLGotLS4rY2kkKjg4PC4lajgkLCIjJj1rKCg+OyFqJCptKCYsJi9ibQ0jLCs5YG0mKigmPyQ0Ym86JyQjOSZvOiEiIm05Jj0iayIsOjo7KydsOSs3PT85KXduAQZqLD4kIyplagUDbSomOz5nbAMBbzo9Li05Ym8HBWsjJCI2aTkjJSMrY2kEBGwlKy4/M2srPy8mJ2ZrAgJuISYjOClhbgEGaikgODxvJiRrOCUrby8rKCljbgwlLyoibSYmLiJmPTgvIyA+MmwkIy4uL2dsAwEbaSU9KT9jPzslKCk+PSotZmsCAhpvOSYqPzknLGQ5JiMiOidn"};
+const TOKENS = { a: '{{기본:스냅 사진}}', b: '{{기본:얼굴 유지}}', c: '{{기본:마무리}}' };
+function unhide(k) { const raw = atob(HIDDEN[k]); const bytes = Uint8Array.from(raw, (ch, i) => ch.charCodeAt(0) ^ (73 + i % 7)); return new TextDecoder().decode(bytes); }
+function expandHidden(text) { let t = String(text || ''); for (const k of Object.keys(TOKENS)) t = t.split(TOKENS[k]).join(unhide(k)); return t; }
+const SLOT = /\{\{\s*(묘사|사진 설명|description)\s*\}\}/i;
+function styleText(h) {
+    const base = S.styleMode === 'manual' ? (SLOT.test(S.styleManual) ? '' : S.styleManual) : (STYLES[S.styleMode] || STYLES.natural)[1];
+    return [base, h?.settings.style].filter(Boolean).join(' ');
+}
 const VIEWS = {
     wide: ['입구에서 넓게', 'Wide-angle interior shot from eye level, standing at the entrance and looking in, the whole room visible.'],
     corner: ['위쪽 모서리에서', 'Interior seen from an upper corner of the room, three-quarter high angle, two walls and the floor visible.'],
@@ -111,6 +128,7 @@ function loadSettings() {
     for (const k of Object.keys(DEFAULTS)) if (S[k] === undefined) S[k] = structuredClone(DEFAULTS[k]);
     for (const k of Object.keys(FIXED_DEFAULTS)) if (S.fixed[k] === undefined) S.fixed[k] = FIXED_DEFAULTS[k];
     if (S.fixed.quality === OLD_QUALITY) S.fixed.quality = FIXED_DEFAULTS.quality;
+    if (!S.styleMoved) { S.styleMoved = true; if (S.styleMode === 'semi') S.styleMode = 'natural'; }   // 기본 그림체가 생기기 전의 기본값(반실사)을 쓰던 경우만 옮긴다
     let no = Math.max(0, ...S.archive.map(a => a.no || 0));
     for (const a of S.archive) {   // v0.8까지의 보관(집 하나)을 저장 칸 모양으로
         if (a.house) { if (String(a.owner || '').startsWith('persona:')) { a.user = a.house; a.char = null; a.userName = a.ownerName; a.charName = ''; } else { a.char = a.house; a.user = null; a.charName = a.ownerName; a.userName = ''; } delete a.house; }
@@ -546,6 +564,9 @@ function buildJob(h, o) {
     const ONLY = 'Show only what is listed; do not add other furniture, objects or decorations';
     let kind = o.kind, fixed = [], body = '', task = '', ids = [], caption = '', size = SIZES[kind]?.[0], aspect = SIZES[kind]?.[1];
     let who = st.who, tagNames = kind === 'outfit' ? [name] : [];
+    const nai = S.provider === 'nai';
+    const natural = S.styleMode === 'natural' && !nai;
+    let peopleN = 0, faceRefs = 0;
     if (kind === 'outfit') {
         const items = h.wardrobe.filter(it => (o.item_ids || []).includes(it.id) && here(it));
         if (!items.length) throw new Error('입힐 옷을 하나 이상 골라 주세요');
@@ -553,9 +574,10 @@ function buildJob(h, o) {
         fc.forEach(f => addRef(f, `reference photo of ${name}: keep the face and build identical`));
         items.forEach(it => addRef(it.image, `the garment "${it.name}"`));
         const withPhoto = items.some(it => it.image);
-        fixed = [S.fixed.outfit, refLine(), withPhoto ? EXACT : '', 'The person wears only the listed clothes'];
+        fixed = [natural ? 'One person, the whole figure from head to shoes inside the frame' : S.fixed.outfit, refLine(), withPhoto ? EXACT : '', 'The person wears only the listed clothes'];
+        peopleN = 1; faceRefs = fc.length;
         body = join([`${name}${look ? ', ' + look : ''}`, `Wearing: ${items.map(describe).join(', ')}`, note || `Standing relaxed at home${place ? ` (${place})` : ''}`]);
-        task = `Describe {{char}} as one person, looks faithful to the character sheet${look ? ` and to this note from {{user}}: ${look}` : ''}. {{char}} wears exactly these clothes, described the way {{user}} wrote them, and no other garments or accessories: ${items.map(describe).join(', ')}. ${note ? `Scene asked for: ${note}` : 'Plain pose at home; keep the background simple.'}`;
+        task = `Describe {{char}} as one person, looks faithful to the character sheet${look ? ` and to this note from {{user}}: ${look}` : ''}. {{char}} wears exactly these clothes, described the way {{user}} wrote them, and no other garments or accessories: ${items.map(describe).join(', ')}. ${note ? `Scene asked for: ${note}` : 'Caught in the middle of something ordinary at home (not posing, not looking stiffly at the camera); keep the background simple and real.'}`;
         caption = items.map(it => it.name).join(', ');
     } else if (kind === 'room') {
         const items = h.room.filter(here);
@@ -605,6 +627,7 @@ function buildJob(h, o) {
             return { w, k, clothes, look: hh?.settings.look || '', hasFace: fs.length > 0 };
         });
         who = cast === 'none' ? st.who : cast;
+        peopleN = people.length; faceRefs = people.filter(p2 => p2.hasFace).length;
         tagNames = people.map(p2 => p2.w.name);
         // 어디서: 고른 집의 방을 배경으로
         let setting = '', settingTask = '';
@@ -634,12 +657,29 @@ function buildJob(h, o) {
         aspect = FREE_SIZES[size][1];
     }
     if (ch?.isUser && task && kind !== 'free') task = task.replaceAll('{{char}}', '{{user}}') + ' The subject and owner of this home is {{user}}: take looks and taste from <user_persona>, not from the character sheet.';
-    const fixedText = join([...fixed, S.fixed.quality, style]);
-    return { kind, who, tagNames, fixed: fixedText, body, task, prompt: clip(o.prompt, 8000) || null, refs: refList.map(r => r[0]), size, aspect, caption, item_ids: ids };
+    let fixedText = join([...fixed, S.fixed.quality, style]);
+    let tail = '', wrap = '';
+    if (natural && peopleN) {                           // 기본 그림체의 인물 그림: 숨긴 문장으로 앞뒤를 감싼다
+        fixedText = [TOKENS.a, faceRefs ? TOKENS.b : '', join([...fixed, h.settings.style])].filter(Boolean).join(' ');
+        tail = TOKENS.c;
+    }
+    if (S.styleMode === 'manual' && SLOT.test(S.styleManual) && !nai) wrap = S.styleManual;   // 직접 쓴 틀에 {{묘사}} 자리가 있으면 거기에 끼운다
+    if (nai) {                                          // NovelAI: 문장 대신 태그
+        const frame = kind === 'outfit' ? 'solo, full body, standing' : kind === 'room' ? `no humans, scenery, indoors, interior, ${{ wide: 'wide shot', corner: 'from above, high angle', iso: 'isometric, diorama', top: 'from above, top-down', front: 'straight-on, flat composition', window: 'window, backlighting' }[h.settings.roomView] || 'wide shot'}` : kind === 'item' ? 'no humans, still life, simple background, object focus' : peopleN === 2 ? '2people' : peopleN === 1 ? 'solo' : 'no humans';
+        fixedText = [frame, kind === 'room' ? h.settings.roomNote : '', S.naiQuality, S.styleMode === 'manual' ? S.styleManual : '', h.settings.style].filter(Boolean).join(', ');
+        if (task) task += ' Write the answer as comma-separated Danbooru-style tags in lowercase English (appearance, clothing, pose, setting, lighting), not sentences; at most 60 tags.';
+        body = body.replace(/\. /g, ', ').replace(/\.$/, '');
+        const map = { '1024x1536': '832x1216', '1536x1024': '1216x832', '1024x1024': '1024x1024' };
+        size = map[size] || '1024x1024';
+    }
+    return { kind, who, tagNames, tail, wrap, nai, fixed: fixedText, body, task, prompt: clip(o.prompt, 8000) || null, refs: refList.map(r => r[0]), size, aspect, caption, item_ids: ids };
 }
 /** 고정 프롬프트(시점·화질) + 내용(모델이 쓴 것 또는 기본 문장) */
 function refsOk() { return S.provider === 'openai' || S.provider === 'gemini' || (S.provider === 'compat' && S.compatEdits); }
-function composePrompt(job, body) { return [job.fixed, body].filter(Boolean).join(' '); }
+function composePrompt(job, body) {
+    const core = [job.fixed, body, job.tail].filter(Boolean).join(job.nai ? ', ' : ' ');
+    return job.wrap ? job.wrap.replace(SLOT, core) : core;
+}
 /** 메인 모델(또는 고른 연결 프로필)이 캐릭터 시트·페르소나·집 상태를 읽고 내용 부분을 쓴다 */
 async function writeBody(h, job) {
     const c = ctx();
@@ -677,7 +717,8 @@ async function apiError(r) {
     try { const j = await r.json(); const m = j?.error?.message; if (m) msg += ': ' + m; } catch { /* 본문 없음 */ }
     return new Error(msg);
 }
-async function callImageApi(job) {
+async function callImageApi(job0) {
+    const job = { ...job0, prompt: expandHidden(job0.prompt) };   // 숨긴 기본 문장은 여기서만 풀린다
     const refs = [];
     for (const p of job.refs) { try { refs.push(await refDataUrl(p)); } catch { /* 빠진 참고 그림은 건너뜀 */ } }
     if (S.provider === 'gemini') {
@@ -696,6 +737,16 @@ async function callImageApi(job) {
             if (d?.data) return { b64: d.data, format: /jpe?g/.test(d.mimeType || d.mime_type || '') ? 'jpg' : 'png' };
         }
         throw new Error(j?.promptFeedback?.blockReason ? `그림이 막혔어요 (${j.promptFeedback.blockReason})` : '이미지 API가 그림을 돌려주지 않았어요');
+    }
+    if (S.provider === 'nai') {
+        // 실리태번 서버가 대신 보내 준다: API 연결에 넣어 둔 NovelAI 키를 쓴다
+        const [w, hh] = job.size.split('x').map(Number);
+        const r = await fetch('/api/novelai/generate-image', { method: 'POST', headers: ctx().getRequestHeaders(), body: JSON.stringify({ prompt: job.prompt, model: S.naiModel, sampler: 'k_euler_ancestral', scheduler: 'karras', steps: Math.min(50, Math.max(1, Number(S.naiSteps) || 28)), scale: Number(S.naiScale) || 5, width: w, height: hh, negative_prompt: S.naiNegative || '' }) });
+        if (r.status === 400) throw new Error('실리태번에 NovelAI 키가 없어요. 실리태번의 API 연결(NovelAI)에 키를 먼저 넣어 주세요.');
+        if (!r.ok) throw new Error(`NovelAI가 그림을 주지 않았어요 (${r.status}). 구독 상태와 모델, 그림 크기를 확인해 주세요.`);
+        const b64 = (await r.text()).trim();
+        if (!b64) throw new Error('NovelAI가 빈 답을 보냈어요');
+        return { b64, format: 'png' };
     }
     if (S.provider === 'st') {
         // 실리태번의 이미지 생성 확장에 맡긴다: NovelAI, ComfyUI, Stability 등 거기서 고른 곳으로 그려진다
@@ -859,10 +910,10 @@ function homeHtml(h, ch) {
         </div>
         ${ch.isUser ? `<div role="button" tabindex="0" class="ah-w ah-box ah-tall" data-act="memoToday">
             <span class="ah-lbl">오늘 메모</span>
-            <div class="ah-q ${note ? '' : 'ah-none'}">${note ? esc(note) : '오늘 한 줄 남기기'}</div><div class="ah-ft">${dateLabel(today())}</div>
-        </div>` : `<div class="ah-w ah-box ah-tall">
+            <div class="ah-q ${note ? (note.length > 90 ? 'ah-q3' : note.length > 45 ? 'ah-q2' : '') : 'ah-none'}">${note ? esc(note) : '오늘 한 줄 남기기'}</div><div class="ah-ft">${dateLabel(today())}</div>
+        </div>` : `<div class="ah-w ah-box ah-tall" ${lr ? 'role="button" tabindex="0" data-act="remarkView"' : ''}>
             <span class="ah-lbl">${esc(ch.name)}의 한마디</span>
-            ${lr ? `<div class="ah-q">${esc(lr.x.reply)}</div><div class="ah-ft">${esc(aboutOf(h, lr.x, lr.coll))}</div>`
+            ${lr ? `<div class="ah-q ${lr.x.reply.length > 90 ? 'ah-q3' : lr.x.reply.length > 45 ? 'ah-q2' : ''}">${esc(lr.x.reply)}</div><div class="ah-ft">${esc(aboutOf(h, lr.x, lr.coll))}</div>`
                 : `<div class="ah-q ah-none">${S.remark ? '아직 남긴 말이 없어요.' : '한마디는 꺼져 있어요.'}</div><div class="ah-ft"></div>`}
         </div>`}
         <div role="button" tabindex="0" class="ah-w ah-box" data-act="page" data-coll="room"><div class="ah-hd">방 <i>${room.length}</i></div>${thumbs(room)}</div>
@@ -947,9 +998,10 @@ function diaryHtml(h, ch) {
     ${cal}
     ${week ? '' : `<div class="ah-daytitle">${dateLabel(d)}${isToday ? '<small>오늘</small>' : ''}</div>`}
     ${datesOn(h, d).map(x => `<div role="button" tabindex="0" class="ah-anniv" data-act="delDate" data-id="${x.id}" title="눌러서 지우기">${esc(x.label)}</div>`).join('')}
-    ${isToday ? `<div class="ah-compose"><textarea id="ah_meal" rows="1" placeholder="오늘 뭐 먹었어?" aria-label="한 끼 내용"></textarea>
-        <div class="ah-bar ah-wrap">${['char', 'user', 'both'].map(k => btn('mealWho', esc(whoName(k)), `ah-link ${mw === k ? 'ah-sel' : ''}`, `data-val="${k}"`)).join('')}</div>
-        <div class="ah-bar">${btn('mealPhoto', formPhoto ? '사진 1장' : '사진', `ah-link ${formPhoto ? 'ah-sel' : ''}`)}${btn('mealGo', '남기기', 'ah-go')}</div></div>` : ''}
+    ${isToday ? `<div class="ah-compose">
+        <div class="ah-crow"><span class="ah-k">누가 먹었어?</span><div class="ah-who ah-whoc">${['char', 'user', 'both'].map(k => btn('mealWho', esc(whoName(k)), `ah-whob ${mw === k ? 'ah-sel' : ''}`, `data-val="${k}"`)).join('')}</div></div>
+        <textarea id="ah_meal" rows="1" placeholder="${mw === 'both' ? '둘이 뭐 먹었어?' : esc(whoName(mw)) + ', 오늘 뭐 먹었어?'}" aria-label="한 끼 내용"></textarea>
+        <div class="ah-bar">${formPhoto ? `<span class="ah-thumb"><img src="data:image/jpeg;base64,${formPhoto}" alt="붙인 사진">${btn('mealPhoto', '×', 'ah-thumbx', 'title="사진 빼기"')}</span>` : btn('mealPhoto', `${icon('fa-camera')} 사진 붙이기`, 'ah-link')}${btn('mealGo', '남기기', 'ah-go')}</div></div>` : ''}
     <div class="ah-wgrid">
         <div role="button" tabindex="0" class="ah-trow ah-span2" data-act="memo"><span class="ah-k">오늘의 한 줄</span><span class="ah-v ${rec.note ? '' : 'ah-none'}">${rec.note ? `<span class="ah-mine">${esc(rec.note)}</span>` : isToday ? '오늘 한 줄 남기기' : '이 날 한 줄 남기기'}
             ${st.busy.has('day:' + d) ? `<div class="ah-reply ah-dim">${esc(cname)}의 한 줄을 기다리는 중…</div>` : rec.char ? `<div class="ah-reply"><b>${esc(cname)}</b>${esc(rec.char)}</div>` : ''}</span></div>
@@ -994,7 +1046,7 @@ function setHtml(h, ch) {
     const inp = (scope, key, v, ph = '', type = 'text') => `<input class="ah-in" type="${type}" data-scope="${scope}" data-key="${key}" value="${esc(v)}" placeholder="${esc(ph)}" autocomplete="off" autocapitalize="off" spellcheck="false">`;
     const ta = (scope, key, v, ph = '', rows = 2) => `<textarea class="ah-in" rows="${rows}" data-scope="${scope}" data-key="${key}" placeholder="${esc(ph)}">${esc(v)}</textarea>`;
     const onoff = (key, on, off) => chips('s', key, [['true', on], ['false', off]], !!S[key]);
-    const prov = ['gemini', 'compat', 'st'].includes(S.provider) ? S.provider : 'openai';
+    const prov = ['gemini', 'compat', 'st', 'nai'].includes(S.provider) ? S.provider : 'openai';
     const known = new Map(MODELS[prov] || []);
     for (const id of S[prov + 'Models'] || []) if (!known.has(id)) known.set(id, id);
     const model = S[prov + 'Model'] || '';
@@ -1007,8 +1059,14 @@ function setHtml(h, ch) {
     return `<div class="ah-sub"><b>설정</b></div>
     ${whoSwitch}
     <div class="ah-setcard"><h4>그림 API</h4>
-        ${chips('s', 'provider', [['openai', 'OpenAI'], ['gemini', 'Gemini'], ['compat', 'OpenAI 호환 주소'], ['st', '실리태번 이미지 확장']], prov)}
-        ${prov === 'st' ? `<div class="ah-dim">실리태번 확장 탭의 Image Generation에서 고른 곳(NovelAI, ComfyUI, Stability 등)으로 그려요. 키와 모델은 거기서 정합니다. 참고 사진은 보내지 못하고, 그림은 실리태번 갤러리 폴더에 저장돼요.</div>` : `
+        ${chips('s', 'provider', [['openai', 'OpenAI'], ['gemini', 'Gemini'], ['nai', 'NovelAI'], ['compat', 'OpenAI 호환 주소'], ['st', '실리태번 이미지 확장']], prov)}
+        ${prov === 'nai' ? `<div class="ah-dim">실리태번의 API 연결(NovelAI)에 넣어 둔 키를 그대로 써요. 여기에 키를 따로 넣지 않아요. 참고 사진은 보내지 못해서 글(태그)로만 그리고, 묘사도 태그로 써요.</div>
+        <label>모델<select class="ah-in" data-scope="model" data-key="naiModel">${[...known].map(([id, l]) => `<option value="${esc(id)}" ${!custom && id === model ? 'selected' : ''}>${esc(l)} · ${esc(id)}</option>`).join('')}<option value="__custom" ${custom ? 'selected' : ''}>직접 입력…</option></select></label>
+        ${custom ? inp('s', 'naiModel', model, '모델 이름 직접 입력') : ''}
+        <label>품질 태그 (앞에 붙음)${ta('s', 'naiQuality', S.naiQuality, '', 2)}</label>
+        <label>빼고 싶은 것 (네거티브)${ta('s', 'naiNegative', S.naiNegative, '', 3)}</label>
+        <label>스텝 (1~50)${inp('s', 'naiSteps', S.naiSteps, '28', 'number')}</label>
+        <label>프롬프트 따르는 정도${inp('s', 'naiScale', S.naiScale, '5', 'number')}</label>` : prov === 'st' ? `<div class="ah-dim">실리태번 확장 탭의 Image Generation에서 고른 곳(NovelAI, ComfyUI, Stability 등)으로 그려요. 키와 모델은 거기서 정합니다. 참고 사진은 보내지 못하고, 그림은 실리태번 갤러리 폴더에 저장돼요.</div>` : `
         ${prov === 'compat' ? `<label>API 주소 (…/v1 까지)${inp('s', 'compatBase', S.compatBase, 'https://…/v1')}</label>` : ''}
         <label>API 키${inp('s', prov + 'Key', S[prov + 'Key'], keyPh, 'password')}</label>
         <label>모델<select class="ah-in" data-scope="model" data-key="${prov}Model">${[...known].map(([id, l]) => `<option value="${esc(id)}" ${!custom && id === model ? 'selected' : ''}>${esc(l === id ? id : `${l} · ${id}`)}</option>`).join('')}<option value="__custom" ${custom ? 'selected' : ''}>직접 입력…</option></select></label>
@@ -1020,13 +1078,16 @@ function setHtml(h, ch) {
         <div class="ah-dim">그림은 "뽑기"를 누를 때만 만들어요. 키는 실리태번 설정 파일에 그대로 저장됩니다.</div>
     </div>
     <div class="ah-setcard"><h4>그림체</h4>
-        ${chips('s', 'styleMode', Object.entries(STYLES).map(([k, v]) => [k, v[0]]), S.styleMode in STYLES ? S.styleMode : 'semi')}
-        ${S.styleMode === 'manual' ? ta('s', 'styleManual', S.styleManual, '직접 적은 그림체 프롬프트 (영어 권장). 예: soft watercolor, muted palette', 3) : `<div class="ah-dim">자동: ${esc((STYLES[S.styleMode] || STYLES.semi)[1])}</div>`}
+        ${chips('s', 'styleMode', Object.entries(STYLES).map(([k, v]) => [k, v[0]]), S.styleMode in STYLES ? S.styleMode : 'natural')}
+        ${prov === 'nai' ? '<div class="ah-dim">NovelAI에서는 그림체 대신 위의 품질 태그를 써요. "수동"으로 적은 글은 태그로 같이 붙어요.</div>' : ''}
+        ${S.styleMode === 'manual' ? ta('s', 'styleManual', S.styleManual, '직접 쓰는 그림체 프롬프트 (영어 권장). {{묘사}}를 넣으면 그 자리에 장면 묘사가 들어가고, 없으면 맨 뒤에 붙어요.', 5)
+            : S.styleMode === 'natural' || !(S.styleMode in STYLES) ? '<div class="ah-dim">기본: 친구가 폰으로 찍어 준 자연스러운 스냅 사진처럼 그려요. 포즈 잡은 화보나 광고 느낌을 피하고, 기준 사진의 얼굴을 지키게 합니다. 기본 문장의 내용은 화면에 보이지 않고, 프롬프트 창에는 {{기본:…}} 표시로만 나와요. 직접 쓰려면 "수동"을 고르세요.</div>'
+            : `<div class="ah-dim">자동: ${esc(STYLES[S.styleMode][1])}</div>`}
     </div>
     <div class="ah-setcard"><h4>이미지 프롬프트</h4>
         <span class="ah-lbl2">묘사 부분</span>${onoff('writer', '모델이 시트를 읽고 쓰기', '기본 문장만')}
         ${S.writer ? `<span class="ah-lbl2">최근 대화 6개</span>${onoff('writerChat', '같이 읽기', '안 읽기')}` : ''}
-        <div class="ah-dim">보내는 순서: 고정 프롬프트(시점) → 화질 → 그림체 → 묘사. 뽑기 전에 "프롬프트 보기 · 고치기"로 한 장씩 고칠 수도 있어요.</div>
+        <div class="ah-dim">보내는 순서: 고정 프롬프트(시점) → 화질 → 그림체 → 묘사. 기본 그림체로 사람을 그릴 때는 기본 문장이 앞뒤를 감싸요. 뽑기 전에 "프롬프트 보기 · 고치기"로 한 장씩 고칠 수도 있어요.</div>
         <label>고정: 화질 · 공통${ta('fx', 'quality', S.fixed.quality, '', 3)}</label>
         <label>고정: 입은 모습의 시점${ta('fx', 'outfit', S.fixed.outfit, '', 3)}</label>
         <label>고정: 물건 그림의 시점${ta('fx', 'item', S.fixed.item, '', 3)}</label>
@@ -1070,7 +1131,7 @@ function setValue(scope, key, raw) {
     const h = house();
     let v = raw;
     if (BOOL_KEYS.has(key)) v = raw === 'true' || raw === true;
-    if (key === 'injectDepth') v = Math.max(0, Number(raw) || 0);
+    if (key === 'injectDepth' || key === 'naiSteps' || key === 'naiScale') v = Math.max(0, Number(raw) || 0);
     if (typeof v === 'string') v = v.trim();
     if (scope === 'h') { if (h) h.settings[key] = v; }
     else if (scope === 'fx') S.fixed[key] = v || FIXED_DEFAULTS[key];
@@ -1105,7 +1166,7 @@ function applyTheme() {
 }
 
 /* ───────── 시트 ───────── */
-const OPENERS = new Set(['saveOpen', 'regen', 'add', 'refSheet', 'memoToday', 'addItem', 'addMeal', 'addDate', 'outfit', 'item', 'shot', 'gen', 'editItem', 'meal', 'memo']);
+const OPENERS = new Set(['remarkView', 'saveOpen', 'regen', 'add', 'refSheet', 'memoToday', 'addItem', 'addMeal', 'addDate', 'outfit', 'item', 'shot', 'gen', 'editItem', 'meal', 'memo']);
 let sheetStack = [];   // 지나온 시트들(다시 열 때 쓸 동작)
 let curAct = null;     // 지금 시트를 열고 있는 동작
 let goingBack = false;
@@ -1233,8 +1294,8 @@ function dateFormHtml() {
         ${btn('saveDate', '달력에 표시', 'ah-yes ah-wide')}`;
 }
 function genFormHtml(h, kind, id) {
-    const provider = S.provider === 'gemini' ? `Gemini · ${S.geminiModel}` : S.provider === 'compat' ? `OpenAI 호환 · ${S.compatModel || '모델 없음'}` : S.provider === 'st' ? '실리태번 이미지 생성 확장' : `OpenAI · ${S.openaiModel}`;
-    const hasKey = S.provider === 'gemini' ? !!S.geminiKey : S.provider === 'compat' ? !!S.compatBase : S.provider === 'st' ? true : !!S.openaiKey;
+    const provider = S.provider === 'nai' ? `NovelAI · ${S.naiModel}` : S.provider === 'gemini' ? `Gemini · ${S.geminiModel}` : S.provider === 'compat' ? `OpenAI 호환 · ${S.compatModel || '모델 없음'}` : S.provider === 'st' ? '실리태번 이미지 생성 확장' : `OpenAI · ${S.openaiModel}`;
+    const hasKey = S.provider === 'nai' ? true : S.provider === 'gemini' ? !!S.geminiKey : S.provider === 'compat' ? !!S.compatBase : S.provider === 'st' ? true : !!S.openaiKey;
     const fc = faces(h).length;
     let body = '';
     if (kind === 'outfit') {
@@ -1328,6 +1389,7 @@ async function act(name, el, fromSheet = false) {
         case 'tab': st.sub = null; if (d.tab === 'album' && st.tab !== 'album') st.albumWho = st.who; st.tab = d.tab; st.page = null; toTop(); break;
         case 'albumWho': st.albumWho = d.val; break;
         case 'refSheet': openSheet(refSheetHtml()); return;
+        case 'remarkView': { const lr = lastReply(rawHouse(charWho())); if (lr) openSheet(`<h3>${esc(charWho().name)}의 한마디</h3><div class="ah-reply"><b>${esc(aboutOf(h, lr.x, lr.coll))}</b>${esc(lr.x.reply)}</div>`); return; }
         case 'mealWho': st.mealWho = d.val; keepMeal(); return;
         case 'shotWho': { const e = h.album.find(x => x.id === d.id); if (e) { e.who = d.val; save(); refreshSheet(); } break; }
         case 'setMealWho': { const m = h.meals.find(x => x.id === d.id); if (m) { m.who = d.val; m.together = d.val === 'both'; save(); closeSheet(); } break; }
@@ -1441,6 +1503,7 @@ async function act(name, el, fromSheet = false) {
         }
         case 'fixedReset': Object.assign(S.fixed, FIXED_DEFAULTS); save(); st.force = true; render(); st.force = false; toast('success', '고정 프롬프트를 기본값으로 돌렸어요'); return;
         case 'refreshModels': {
+            if (['nai', 'st'].includes(S.provider)) return;
             const prov = ['gemini', 'compat'].includes(S.provider) ? S.provider : 'openai';
             try {
                 const ids = await fetchModels(prov);
