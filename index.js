@@ -2,7 +2,7 @@
  * 게임이 아니다: 게이지·레벨·알림·재촉이 없다. 그림은 "뽑기"를 누를 때만 만든다. */
 
 const MODULE = 'at_home';
-const VERSION = '0.15.1';
+const VERSION = '0.16.0';
 const PROMPT_KEY = 'at_home_state';
 const MAX_JOBS = 2;
 const ctx = () => SillyTavern.getContext();
@@ -1350,6 +1350,7 @@ function openSheet(html, key = null, origin = null) {
     const c = ctx();
     const el = document.createElement('div');
     el.className = 'ah-root ah-sheet';
+    el.id = 'athome_sheet';                              // 테마의 !important 규칙을 이기려고 id로 무게를 싣는다(style.css)
     el.innerHTML = sheetWrap(html);
     wire(el);
     const popup = new c.Popup(el, c.POPUP_TYPE.TEXT, '', { okButton: false, cancelButton: false, allowVerticalScrolling: true, onClose: () => { if (sheet?.el === el) { sheet = null; sheetStack = []; } } });
@@ -1940,6 +1941,7 @@ async function open() {
     maybeSeed();
     mainPopup = new c.Popup($root, c.POPUP_TYPE.TEXT, '', { wide: true, large: true, okButton: false, cancelButton: false, allowVerticalScrolling: false });
     mainPopup.show();
+    setTimeout(() => { const f = document.activeElement; if (f && $root[0].contains(f) && f.matches('[role="button"]')) f.blur(); }, 0);   // 열자마자 ×에 초점 테두리가 생기지 않게
     const dlg = mainPopup.dlg, pop = mainPopup;
     if (dlg && !dlg.dataset.ahOut) {
         dlg.dataset.ahOut = '1';
