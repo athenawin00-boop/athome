@@ -2,7 +2,7 @@
  * 게임이 아니다: 게이지·레벨·알림·재촉이 없다. 그림은 "뽑기"를 누를 때만 만든다. */
 
 const MODULE = 'at_home';
-const VERSION = '0.16.4';
+const VERSION = '0.17.0';
 const PROMPT_KEY = 'at_home_state';
 const MAX_JOBS = 2;
 const ctx = () => SillyTavern.getContext();
@@ -203,7 +203,156 @@ function clip(s, n) { s = String(s ?? '').trim(); return s.length > n ? s.slice(
 function dateLabel(d) { const [y, m, dd] = d.split('-').map(Number); return `${m}월 ${dd}일 ${WEEK[mkDate(y, m - 1, dd).getDay()]}요일`; }
 function shiftDate(d, n) { const [y, m, dd] = d.split('-').map(Number); return dayOf(mkDate(y, m - 1, dd + n).getTime()); }
 function toast(kind, msg) { try { toastr[kind](msg, 'Snap Diary'); } catch { /* 알림 없음 */ } }
-function save() { ctx().saveSettingsDebounced(); refreshPrompt(); }
+function save() { persist(); refreshPrompt(); }
+/* ───────── 글 자료 보관: settings.json 밖의 파일 ─────────
+   실리태번은 settings.json을 자주 통째로 읽고 쓴다. 집(일기·옷·물건·앨범 글)과 저장 칸은 집마다·칸마다
+   따로 /user/files/ 아래 JSON 파일로 두고, 어떤 파일이 있는지는 athome-index.json에 적는다.
+   코드의 나머지는 예전처럼 S.houses / S.archive를 쓴다(JSON으로 바뀔 때 빠지는 속성으로 붙여 둔다). */
+const STORE_INDEX = 'athome-index.json';
+const store = { on: false, ready: null, index: null, sig: {}, timer: null, writing: false, again: false, failed: new Set(), blocked: false, warned: 0 };
+function persist() { ctx().saveSettingsDebounced(); queueStore(); }
+function b64utf8(text) { const b = new TextEncoder().encode(text); let o = ''; for (let i = 0; i < b.length; i += 0x8000) o += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000)); return btoa(o); }
+function sigOf(text) { let x = 5381; for (let i = 0; i < text.length; i++) x = ((x << 5) + x + text.charCodeAt(i)) | 0; return text.length + ':' + x; }
+async function fileGet(name) {                           // → { ok, text } | { missing: true } | 던짐(연결 문제)
+    const ac = new AbortController(); const t = setTimeout(() => ac.abort(), 15000);
+    try {
+        const r = await fetch(`/user/files/${name}?t=${Date.now()}`, { cache: 'no-store', signal: ac.signal });
+        if (r.status === 404) return { missing: true };
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return { ok: true, text: await r.text() };
+    } finally { clearTimeout(t); }
+}
+async function filePut(name, text) {
+    const r = await fetch('/api/files/upload', { method: 'POST', headers: ctx().getRequestHeaders(), body: JSON.stringify({ name, data: b64utf8(text) }) });
+    if (!r.ok) throw new Error(`파일을 저장하지 못했어요 (${r.status})`);
+}
+async function fileDel(name) { try { await fetch('/api/files/delete', { method: 'POST', headers: ctx().getRequestHeaders(), body: JSON.stringify({ path: `user/files/${name}` }) }); } catch { /* 남아도 무해 */ } }
+/** 쓰고, 다시 읽어서 같은지 본다(옮길 때만) */
+async function filePutChecked(name, text) {
+    await filePut(name, text);
+    const g = await fileGet(name);
+    if (!g.ok || g.text !== text) throw new Error(`${name} 확인 실패`);
+}
+function hideData(houses, archive) {                     // settings.json에는 안 들어가고, 코드에서는 예전처럼 보인다
+    delete S.houses; delete S.archive;
+    Object.defineProperty(S, 'houses', { value: houses, writable: true, enumerable: false, configurable: true });
+    Object.defineProperty(S, 'archive', { value: archive, writable: true, enumerable: false, configurable: true });
+}
+const houseText = (key, h) => JSON.stringify({ v: 1, kind: 'house', key, data: h });
+const slotText = a => JSON.stringify({ v: 1, kind: 'slot', data: a });
+async function initStore() {
+    const legacyH = S.houses || {}, legacyA = S.archive || [];
+    const hasLegacy = Object.keys(legacyH).length > 0 || legacyA.length > 0;
+    let got;
+    try { got = await fileGet(STORE_INDEX); }
+    catch (e) { console.error('[Snap Diary] 자료 목록을 읽지 못함', e); store.blocked = true; return; }   // 있는지 없는지 모르면 아무것도 건드리지 않는다
+    if (got.missing) return await migrateStore(legacyH, legacyA, hasLegacy);
+    let index;
+    try { index = JSON.parse(got.text); if (!index || typeof index.houses !== 'object' || !Array.isArray(index.slots)) throw new Error('모양이 다름'); }
+    catch (e) { console.error('[Snap Diary] 자료 목록이 깨짐', e); store.blocked = true; return; }
+    const houses = {}, archive = [];
+    const jobs = [
+        ...Object.entries(index.houses).map(([key, file]) => loadOne(file, 'h:' + key, d => { if (d?.kind === 'house' && d.data) houses[key] = d.data; else throw new Error('모양이 다름'); }, () => { delete index.houses[key]; })),
+        ...index.slots.map(sl => loadOne(sl.file, 's:' + sl.id, d => { if (d?.kind === 'slot' && d.data) sl.data = d.data; else throw new Error('모양이 다름'); }, () => { sl.gone = true; })),
+    ];
+    await Promise.all(jobs);
+    for (const sl of index.slots) if (sl.data) { archive.push(sl.data); delete sl.data; }
+    index.slots = index.slots.filter(sl => !sl.gone);
+    store.index = index;
+    // 예전 창(옮기기 전 코드)이 settings.json에 다시 써 넣은 것: 목록에 없는 것만 받아들이고, 나머지는 따로 보관한 뒤 뺀다
+    if (hasLegacy) {
+        try { await filePut(`athome-leftover-${Date.now().toString(36)}.json`, JSON.stringify({ v: 1, kind: 'leftover', houses: legacyH, archive: legacyA })); } catch (e) { console.warn('[Snap Diary] 남은 예전 자료 보관 실패', e); }
+        for (const [key, h] of Object.entries(legacyH)) if (!index.houses[key] && !store.failed.has('h:' + key) && h && Object.values(h).some(v => Array.isArray(v) && v.length)) houses[key] = h;
+        for (const a of legacyA) if (a?.id && !index.slots.some(sl => sl.id === a.id) && !archive.some(x => x.id === a.id)) archive.push(a);
+    }
+    hideData(houses, archive);
+    store.on = true;
+    if (hasLegacy) { saveNow(); queueStore(); }
+}
+async function loadOne(file, tag, take, onMissing) {
+    try {
+        const g = await fileGet(file);
+        if (g.missing) { console.warn('[Snap Diary] 파일이 없음', file); onMissing(); return; }
+        take(JSON.parse(g.text)); store.sig[file] = sigOf(g.text); store.failed.delete(tag);
+    } catch (e) { console.error('[Snap Diary] 읽지 못함', file, e); store.failed.add(tag); }
+}
+/** 처음 한 번: settings.json에 있던 집·저장 칸을 파일로 옮긴다. 전부 쓰고 다시 읽어 확인한 뒤에만 설정에서 뺀다 */
+async function migrateStore(legacyH, legacyA, hasLegacy) {
+    const index = { v: 1, houses: {}, slots: [] }; const sig = {}; const made = [];
+    try {
+        if (hasLegacy) { const b = `athome-backup-${Date.now().toString(36)}.json`; await filePutChecked(b, JSON.stringify({ v: 1, kind: 'backup', note: 'settings.json에서 옮기기 직전의 자료', houses: legacyH, archive: legacyA })); index.backup = b; }
+        for (const [key, h] of Object.entries(legacyH)) { const f = `athome-h-${newId()}.json`, t = houseText(key, h); made.push(f); await filePutChecked(f, t); index.houses[key] = f; sig[f] = sigOf(t); }
+        for (const a of legacyA) { if (!a.id) a.id = newId(); const f = `athome-s-${newId()}.json`, t = slotText(a); made.push(f); await filePutChecked(f, t); index.slots.push({ id: a.id, file: f }); sig[f] = sigOf(t); }
+        const it = JSON.stringify(index); await filePutChecked(STORE_INDEX, it); sig[STORE_INDEX] = sigOf(it);
+    } catch (e) {
+        console.error('[Snap Diary] 파일로 옮기지 못함. 예전처럼 settings.json에 둡니다', e);
+        for (const f of made) fileDel(f);
+        return;                                          // store.on은 꺼진 채: 예전 방식 그대로 돈다. 다음에 열 때 다시 해 본다
+    }
+    store.index = index; store.sig = sig;
+    hideData(legacyH, legacyA);
+    store.on = true;
+    if (hasLegacy) { saveNow(); console.log(`[Snap Diary] 집 ${Object.keys(legacyH).length}곳, 저장 칸 ${legacyA.length}개를 파일로 옮겼어요`); }
+}
+/** 설정에서 뺀 것을 바로 적는다(가능하면 기다리지 않고) */
+function saveNow() { const c = ctx(); try { if (typeof c.saveSettings === 'function') c.saveSettings(); else { c.saveSettingsDebounced(); c.saveSettingsDebounced.flush?.(); } } catch { c.saveSettingsDebounced(); } }
+function queueStore(ms = 400) { if (!store.on) return; clearTimeout(store.timer); store.timer = setTimeout(flushStore, ms); }
+async function flushStore() {
+    if (!store.on) return;
+    clearTimeout(store.timer);
+    if (store.writing) { store.again = true; return; }
+    store.writing = true;
+    const ix = store.index; let dirty = false;
+    try {
+        for (const [key, h] of Object.entries(S.houses)) {
+            if (store.failed.has('h:' + key)) continue;   // 읽지 못한 파일은 덮어쓰지 않는다
+            const f = ix.houses[key] || `athome-h-${newId()}.json`, t = houseText(key, h), g = sigOf(t);
+            if (store.sig[f] !== g) { await filePut(f, t); store.sig[f] = g; }
+            if (!ix.houses[key]) { ix.houses[key] = f; dirty = true; }
+        }
+        for (const key of Object.keys(ix.houses)) if (!(key in S.houses) && !store.failed.has('h:' + key)) { delete store.sig[ix.houses[key]]; delete ix.houses[key]; dirty = true; }   // 이름이 바뀐 집: 목록에서만 뺀다(파일은 남겨 둔다)
+        for (const a of S.archive) {
+            if (!a.id) a.id = newId();
+            if (store.failed.has('s:' + a.id)) continue;
+            let sl = ix.slots.find(x => x.id === a.id);
+            const f = sl?.file || `athome-s-${newId()}.json`, t = slotText(a), g = sigOf(t);
+            if (store.sig[f] !== g) { await filePut(f, t); store.sig[f] = g; }
+            if (!sl) { ix.slots.push({ id: a.id, file: f }); dirty = true; }
+        }
+        for (const sl of [...ix.slots]) if (!S.archive.some(a => a.id === sl.id) && !store.failed.has('s:' + sl.id)) { ix.slots = ix.slots.filter(x => x !== sl); delete store.sig[sl.file]; dirty = true; fileDel(sl.file); }   // 사용자가 지운 저장 칸
+        const it = JSON.stringify(ix);
+        if (dirty || store.sig[STORE_INDEX] !== sigOf(it)) { await filePut(STORE_INDEX, it); store.sig[STORE_INDEX] = sigOf(it); }
+        store.warned = 0;
+    } catch (e) {
+        console.error('[Snap Diary] 자료 저장 실패', e);
+        if (!store.warned++) toast('error', '자료를 저장하지 못했어요. 연결을 확인해 주세요. 다시 해 볼게요.');
+        store.again = false; store.writing = false; queueStore(5000); return;
+    }
+    store.writing = false;
+    if (store.again) { store.again = false; queueStore(50); }
+}
+/** 창을 열기 전에: 자료를 다 읽었는지 본다. 못 읽은 것이 있으면 한 번 더 읽어 본다 */
+async function storeReady() {
+    await store.ready;
+    if (store.blocked) { store.blocked = false; store.ready = initStore(); await store.ready; if (store.on) { failStaleJobs(); refreshPrompt(); } }
+    else if (store.on && store.failed.size) {
+        const ix = store.index;
+        await Promise.all([...store.failed].map(tag => {
+            const [kind, id] = [tag[0], tag.slice(2)];
+            if (kind === 'h' && ix.houses[id]) return loadOne(ix.houses[id], tag, d => { if (d?.kind === 'house' && d.data) S.houses[id] = d.data; else throw new Error('모양이 다름'); }, () => { delete ix.houses[id]; store.failed.delete(tag); });
+            const sl = ix.slots.find(x => x.id === id);
+            if (kind === 's' && sl) return loadOne(sl.file, tag, d => { if (d?.kind === 'slot' && d.data && !S.archive.some(a => a.id === id)) S.archive.push(d.data); }, () => { ix.slots = ix.slots.filter(x => x !== sl); store.failed.delete(tag); });
+            store.failed.delete(tag); return null;
+        }));
+    }
+    if (store.blocked) { toast('error', '저장해 둔 자료를 읽지 못했어요. 연결을 확인하고 새로고침해 주세요.'); return false; }
+    if (store.failed.size) {
+        const cur = [charWho()?.hkey, userWho()?.hkey].filter(Boolean);
+        if (cur.some(k => store.failed.has('h:' + k))) { toast('error', '이 이야기의 자료를 읽지 못했어요. 연결을 확인하고 새로고침해 주세요.'); return false; }
+        toast('warning', '다른 이야기나 저장 칸 일부를 읽지 못했어요. 새로고침하면 다시 읽어요.');
+    }
+    return true;
+}
 function btn(act, label, cls = '', attr = '') {
     return `<div role="button" tabindex="0" class="ah-btn ${cls}" data-act="${act}" ${attr}>${label}</div>`;
 }
@@ -281,7 +430,7 @@ function rawHouse(who) {
 function peekHouse(key) { const w = key === 'user' ? userWho() : charWho(); if (w) adopt(w); return w && S.houses[w.hkey] ? prepHouse(S.houses[w.hkey], w) : null; }
 /** v0.8까지 캐릭터만으로(또는 페르소나만으로) 저장하던 집을, 처음 여는 짝이 이어받는다 */
 function adopt(who) {
-    if (!S.houses[who.hkey] && S.houses[who.legacy]) { S.houses[who.hkey] = S.houses[who.legacy]; delete S.houses[who.legacy]; ctx().saveSettingsDebounced(); }
+    if (!S.houses[who.hkey] && S.houses[who.legacy]) { S.houses[who.hkey] = S.houses[who.legacy]; delete S.houses[who.legacy]; persist(); }
 }
 /** 지금 보는 집. 내 집일 때도 일기·앨범은 캐릭터 쪽 한 권을 가리킨다 */
 function house() {
@@ -306,7 +455,7 @@ function migratePersona() {
     for (const d of pu.days || []) { const r = book.days.find(x => x.date === d.date); if (!r) book.days.push({ date: d.date, note: d.note || '', char: '' }); else if (d.note && !r.note) r.note = d.note; }
     for (const d of pu.dates || []) book.dates.push(d);
     pu.meals = []; pu.album = []; pu.days = []; pu.dates = [];
-    ctx().saveSettingsDebounced();
+    persist();
 }
 function hasStuff(h) { return !!(h && (h.room.length || h.wardrobe.length || h.books.length || h.meals.length || h.album.length || h.days.length || h.outfits.length || h.dates.length)); }
 function storyHasStuff() { return hasStuff(peekHouse('char')) || hasStuff(peekHouse('user')); }
@@ -948,7 +1097,7 @@ function failStaleJobs() {
     for (const h of Object.values(S.houses)) for (const e of h.album || []) {
         if ((e.status === 'pending' && !st.jobs.has(e.id)) || e.status === 'failed') { e.status = 'drop'; n++; }
     }
-    if (n) { for (const h of [...Object.values(S.houses), ...(S.archive || []).flatMap(a => [a.char, a.user]).filter(Boolean)]) if (h.album) h.album = h.album.filter(e => e.status !== 'drop'); ctx().saveSettingsDebounced(); }
+    if (n) { for (const h of [...Object.values(S.houses), ...(S.archive || []).flatMap(a => [a.char, a.user]).filter(Boolean)]) if (h.album) h.album = h.album.filter(e => e.status !== 'drop'); persist(); }
 }
 
 /* ───────── 하루 기록 ───────── */
@@ -1927,8 +2076,8 @@ function wire(el) {
         const t = e.target; const h = house();
         if (!h) return;
         if (t.dataset.key) {
-            if (t.dataset.scope === 'amemo') { const a = S.archive.find(x => x.id === t.dataset.key); if (a) { a.memo = clip(t.value, 200); ctx().saveSettingsDebounced(); st.force = true; render(); st.force = false; } return; }
-            if (t.dataset.scope === 'aname') { const a = S.archive.find(x => x.id === t.dataset.key); if (a) { a.name = clip(t.value, 40) || a.name; ctx().saveSettingsDebounced(); st.force = true; render(); st.force = false; } return; }
+            if (t.dataset.scope === 'amemo') { const a = S.archive.find(x => x.id === t.dataset.key); if (a) { a.memo = clip(t.value, 200); persist(); st.force = true; render(); st.force = false; } return; }
+            if (t.dataset.scope === 'aname') { const a = S.archive.find(x => x.id === t.dataset.key); if (a) { a.name = clip(t.value, 40) || a.name; persist(); st.force = true; render(); st.force = false; } return; }
             if (t.dataset.scope === 'model') {
                 if (t.value === '__custom') { st.customModel = true; } else { st.customModel = false; S[t.dataset.key] = t.value; save(); }
                 st.force = true; render(); st.force = false; return;
@@ -1954,6 +2103,7 @@ function buildRoot() {
 }
 async function open() {
     const c = ctx();
+    if (!await storeReady()) return;
     if (!$root) buildRoot();
     if (mainPopup?.dlg?.open) return;
     await readPersona();
@@ -2036,6 +2186,7 @@ function syncQuick() {
 jQuery(async () => {
     const c = ctx();
     loadSettings();
+    store.ready = initStore(); await store.ready;      // 집·저장 칸 자료는 파일에서 읽는다(처음이면 settings.json에서 옮긴다)
     failStaleJobs();
     bindSettings();
     syncQuick();
@@ -2055,9 +2206,10 @@ jQuery(async () => {
         }
         for (const h of Object.values(S.houses)) if (h.meta?.owner === oldAvatar) h.meta.owner = newAvatar;
         for (const a of S.archive) if (a.owner === oldAvatar) a.owner = newAvatar;
-        c.saveSettingsDebounced();
+        persist();
     });
+    for (const ev of ['pagehide', 'visibilitychange']) window.addEventListener(ev, () => { if (ev === 'pagehide' || document.visibilityState === 'hidden') flushStore(); });   // 화면을 떠날 때 밀린 저장을 바로 보낸다
     refreshPrompt();
-    globalThis.AtHome = { version: VERSION, storyNow, parseStoryTime, composePrompt, finalPrompt, state: st, settings: () => S, house, open: () => { open(); }, buildJob, stateText, refreshPrompt };
+    globalThis.AtHome = { version: VERSION, storyNow, parseStoryTime, composePrompt, finalPrompt, state: st, settings: () => S, store, flushStore, house, open: () => { open(); }, buildJob, stateText, refreshPrompt };
     console.log(`[Snap Diary] v${VERSION} 준비됨`);
 });
