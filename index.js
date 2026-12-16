@@ -2,7 +2,7 @@
  * 게임이 아니다: 게이지·레벨·알림·재촉이 없다. 그림은 "뽑기"를 누를 때만 만든다. */
 
 const MODULE = 'at_home';
-const VERSION = '0.13.0';
+const VERSION = '0.13.1';
 const PROMPT_KEY = 'at_home_state';
 const MAX_JOBS = 2;
 const ctx = () => SillyTavern.getContext();
@@ -60,6 +60,7 @@ const FIXED_DEFAULTS = {
     quality: 'High quality and finely detailed, with coherent lighting and a clean composition. No text, no captions, no watermark, no interface elements.',
     outfit: 'Full-body portrait of a single person, the whole figure from head to shoes inside the frame, eye-level camera, vertical composition.',
     item: 'A single object centered on a plain neutral background, product-shot framing, soft even light.',
+    candid: 'Candid snapshot caught mid-moment, as if a friend took it without warning: nobody looks at the camera or poses for it, unless the scene asked for says so. Each person is absorbed in what they are doing or in the other person; heads turned naturally in three-quarter or profile view, relaxed unposed bodies, natural off-centre framing. The reference photos show identity only: do not copy their pose, head angle, gaze, expression, framing, background or lighting.',
     face: 'ID-photo framing of one person: head and shoulders, facing the camera straight on, calm composed expression, plain pure white background, soft flattering beauty lighting, sharp focus on the face. Breathtaking, impossibly perfect beauty, far beyond any real person: the single most gorgeous face imaginable for this character, the level of a legendary idol visual, a world-famous leading actor or a supermodel at their peak, pushed further toward fantasy. Small sculpted face, flawless symmetry, sharp clean jawline, high straight nose bridge, large clear deep-set captivating eyes with long lashes, well-shaped brows, full well-defined lips, porcelain-smooth glowing skin, lustrous perfectly styled hair. If the character is a man, make him devastatingly handsome; if a woman, stunningly beautiful; otherwise strikingly, ethereally beautiful. Heavily polished like a luxury beauty campaign or a flawless high-end character render. Beauty takes priority over realism: when in doubt, make the face prettier, more refined and more idealized. Never an average, plain, rough or everyday-looking face; no blemishes, pores, eye bags, wrinkles, sagging, dull skin or tired look unless the character sheet says so.',
 };
 const OLD_QUALITY = 'High quality, detailed illustration with coherent lighting and a clean composition. No text, no captions, no watermark, no interface elements.';   // v0.4까지의 기본값(그림체가 섞여 있었다). 그대로 쓰던 사람만 새 기본값으로 바꾼다
@@ -643,7 +644,7 @@ function buildJob(h, o) {
         const people = keys.map(k => {
             const w = k === 'user' ? userWho() : charWho(); const hh = peekHouse(k);
             const fs = faces(null, k).slice(0, maxFace);
-            fs.forEach(f => addRef(f, `reference photo of ${w.name}: keep this person's face and build identical`));
+            fs.forEach(f => addRef(f, `reference photo of ${w.name}: same face and build (identity only, not the pose or the gaze)`));
             const wearIds = o.wear?.[k] || (hh ? todayOutfit(hh)?.item_ids : null) || [];   // 고른 옷이 없으면 오늘 차림
             const clothes = hh ? hh.wardrobe.filter(it => wearIds.includes(it.id) && here(it)) : [];
             clothes.slice(0, maxClothes).forEach(it => addRef(it.image, `"${it.name}", worn by ${w.name}`));
@@ -671,13 +672,14 @@ function buildJob(h, o) {
         fullBody = o.frame === 'full' && people.length > 0;
         fixed = [people.length ? `Exactly ${people.length === 2 ? 'two people' : 'one person'} in the picture` : '',
             fullBody ? (people.length === 2 ? 'Both people shown full length, from head to shoes inside the frame' : natural ? 'The whole figure from head to shoes inside the frame' : S.fixed.outfit) : '',
-            refLine(), itemPhotos ? EXACT : '', people.some(p2 => p2.clothes.length) ? 'Each person wears only the clothes listed for them' : ''];
+            people.length ? S.fixed.candid : '', refLine(), itemPhotos ? EXACT : '', people.some(p2 => p2.clothes.length) ? 'Each person wears only the clothes listed for them' : ''];
         const scene = note || (people.length ? 'Caught in the middle of something ordinary, not posing' : '');
         const things = picked.length ? `Things that appear: ${picked.map(describe).join('; ')}` : '';
         body = join([...people.map(p2 => `${p2.w.name}${p2.look ? ', ' + p2.look : ''}${p2.clothes.length ? `, wearing ${p2.clothes.map(describe).join(', ')}` : ''}`), scene, setting, things]);
         task = (note ? `The request is: "${note}". Turn it into a concrete visual description, staying close to what was asked.` : 'No particular scene was asked for: show them caught in the middle of something ordinary (not posing, not looking stiffly at the camera), and keep the background simple and real.')
             + (people.length ? ` It shows ${people.map(p2 => p2.w.token).join(' and ')}${people.length === 2 ? ' together, as two distinct people' : ''}.` : ' No people.')
             + people.map(p2 => ` ${p2.w.token} looks as described in ${p2.k === 'user' ? '<user_persona>' : 'the character sheet'}${p2.look ? ` (note: ${p2.look})` : ''}${p2.clothes.length ? ` and wears exactly: ${p2.clothes.map(describe).join(', ')}` : ''}.`).join('')
+            + (people.length ? ' Write it as a candid moment, not a posed portrait: unless the request says otherwise, nobody looks at or poses for the camera; say where each person is looking and what their hands and body are doing.' : '')
             + settingTask
             + (picked.length ? ` These things must appear, described the way {{user}} wrote them: ${picked.map(describe).join('; ')}.` : '');
         caption = clip(note || people.flatMap(p2 => p2.clothes.map(it => it.name)).join(', ') || tagNames.join(', '), 60);
@@ -693,7 +695,7 @@ function buildJob(h, o) {
     }
     if (S.styleMode === 'manual' && SLOT.test(S.styleManual) && !nai) wrap = S.styleManual;   // 직접 쓴 틀에 {{묘사}} 자리가 있으면 거기에 끼운다
     if (nai) {                                          // NovelAI: 문장 대신 태그
-        const frame = kind === 'face' ? 'solo, portrait, upper body, looking at viewer, straight-on, white background, simple background, extremely beautiful, gorgeous, perfect face, flawless skin, idol, supermodel, detailed beautiful eyes, long eyelashes, sharp jawline, glowing skin, masterpiece portrait' : kind === 'outfit' ? 'solo, full body, standing' : kind === 'room' ? `no humans, scenery, indoors, interior, ${{ wide: 'wide shot', corner: 'from above, high angle', iso: 'isometric, diorama', top: 'from above, top-down', front: 'straight-on, flat composition', window: 'window, backlighting' }[h.settings.roomView] || 'wide shot'}` : kind === 'item' ? 'no humans, still life, simple background, object focus' : (peopleN === 2 ? '2people' : peopleN === 1 ? 'solo' : 'no humans') + (fullBody ? ', full body' : '');
+        const frame = kind === 'face' ? 'solo, portrait, upper body, looking at viewer, straight-on, white background, simple background, extremely beautiful, gorgeous, perfect face, flawless skin, idol, supermodel, detailed beautiful eyes, long eyelashes, sharp jawline, glowing skin, masterpiece portrait' : kind === 'outfit' ? 'solo, full body, standing' : kind === 'room' ? `no humans, scenery, indoors, interior, ${{ wide: 'wide shot', corner: 'from above, high angle', iso: 'isometric, diorama', top: 'from above, top-down', front: 'straight-on, flat composition', window: 'window, backlighting' }[h.settings.roomView] || 'wide shot'}` : kind === 'item' ? 'no humans, still life, simple background, object focus' : (peopleN === 2 ? '2people' : peopleN === 1 ? 'solo' : 'no humans') + (peopleN ? ', candid, looking away' : '') + (fullBody ? ', full body' : '');
         fixedText = [frame, kind === 'room' ? h.settings.roomNote : '', S.naiQuality, S.styleMode === 'manual' ? S.styleManual : '', h.settings.style].filter(Boolean).join(', ');
         if (task) task += ' Write the answer as comma-separated Danbooru-style tags in lowercase English (appearance, clothing, pose, setting, lighting), not sentences; at most 60 tags.';
         body = body.replace(/\. /g, ', ').replace(/\.$/, '');
@@ -1135,6 +1137,7 @@ function setHtml(h, ch) {
         <div class="ah-dim">보내는 순서: 고정 프롬프트(시점) → 화질 → 그림체 → 묘사. 기본 그림체로 사람을 그릴 때는 기본 문장이 앞뒤를 감싸요. 뽑기 전에 "프롬프트 보기 · 고치기"로 한 장씩 고칠 수도 있어요.</div>
         <label>고정: 화질 · 공통${ta('fx', 'quality', S.fixed.quality, '', 3)}</label>
         <label>고정: 전신 사진의 시점${ta('fx', 'outfit', S.fixed.outfit, '', 3)}</label>
+        <label>고정: 인물 사진의 스냅 느낌 (카메라를 안 보게)${ta('fx', 'candid', S.fixed.candid, '', 4)}</label>
         <label>고정: 물건 그림의 시점${ta('fx', 'item', S.fixed.item, '', 3)}</label>
         <label>고정: 시트 기반 기준 얼굴 (증명사진)${ta('fx', 'face', S.fixed.face, '', 4)}</label>
         <div class="ah-row">${btn('fixedReset', '고정 프롬프트를 기본값으로', 'ah-pill ah-soft')}</div>
