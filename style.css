@@ -273,3 +273,11 @@ body[data-ah-theme="dark"] .ah-root, body[data-ah-theme="dark"] .popup:has(.ah-r
 @media (max-width: 400px) { #athome .ah-tabs .ah-btn { padding: 11px 12px; } #athome .ah-nav { padding: 0 14px 22px; } }
 @media (max-width: 340px) { #athome .ah-tabs .ah-btn { padding: 10px 9px; font-size: 13px; } #athome .ah-nav { padding: 0 8px 14px; } #athome .ah-fab { width: 50px; height: 50px; } }
 #athome .ah-tabs .ah-btn { min-width: 38px; }
+/* 처음 카드, 기준 사진 */
+.ah-root .ah-start { background: var(--surface); border-radius: var(--r-card) !important; padding: 16px; margin-bottom: 10px; display: flex; flex-direction: column; gap: 4px; }
+.ah-root .ah-start b { font-size: 16px; }
+.ah-root .ah-start span { font-size: 13px; color: var(--ink2); }
+.ah-root .ah-start .ah-row { flex-wrap: wrap; }
+.ah-root .ah-refs { display: flex; gap: 8px; margin-top: 8px; min-height: 24px; align-items: center; font-size: 13px; }
+.ah-root .ah-refs img { width: 64px; height: 64px; object-fit: cover; object-position: top; border-radius: var(--r-chip) !important; }
+.ah-root a.ah-btn { text-decoration: none !important; color: var(--ink) !important; }
