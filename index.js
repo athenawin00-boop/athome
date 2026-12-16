@@ -2,7 +2,7 @@
  * 게임이 아니다: 게이지·레벨·알림·재촉이 없다. 그림은 "뽑기"를 누를 때만 만든다. */
 
 const MODULE = 'at_home';
-const VERSION = '0.8.0';
+const VERSION = '0.9.0';
 const PROMPT_KEY = 'at_home_state';
 const MAX_JOBS = 2;
 const ctx = () => SillyTavern.getContext();
@@ -84,7 +84,7 @@ let S = null;          // 설정
 let $root = null;      // 메인 화면
 let mainPopup = null;
 let sheet = null;      // 열려 있는 시트 { el, popup }
-const st = { who: 'char', albumWho: 'all', mealWho: null, seeding: new Set(), seedFailed: new Set(), customModel: false, force: false, together: false, tab: 'home', page: null, date: today(), filter: 'all', cal: false, jobs: new Set(), busy: new Set() };
+const st = { sub: null, who: 'char', albumWho: 'all', mealWho: null, seeding: new Set(), seedFailed: new Set(), customModel: false, force: false, together: false, tab: 'home', page: null, date: today(), filter: 'all', cal: false, jobs: new Set(), busy: new Set() };
 
 /* ───────── 작은 도구 ───────── */
 function pad(n) { return String(n).padStart(2, '0'); }
@@ -111,9 +111,15 @@ function loadSettings() {
     for (const k of Object.keys(DEFAULTS)) if (S[k] === undefined) S[k] = structuredClone(DEFAULTS[k]);
     for (const k of Object.keys(FIXED_DEFAULTS)) if (S.fixed[k] === undefined) S.fixed[k] = FIXED_DEFAULTS[k];
     if (S.fixed.quality === OLD_QUALITY) S.fixed.quality = FIXED_DEFAULTS.quality;
+    let no = Math.max(0, ...S.archive.map(a => a.no || 0));
+    for (const a of S.archive) {   // v0.8까지의 보관(집 하나)을 저장 칸 모양으로
+        if (a.house) { if (String(a.owner || '').startsWith('persona:')) { a.user = a.house; a.char = null; a.userName = a.ownerName; a.charName = ''; } else { a.char = a.house; a.user = null; a.charName = a.ownerName; a.userName = ''; } delete a.house; }
+        if (!a.no) a.no = ++no;
+        if (a.memo === undefined) a.memo = '';
+    }
     for (const key of Object.keys(S.houses)) if (key.startsWith('h_')) {   // v0.6의 '채팅별 집'은 아카이브로 옮긴다
         const h = S.houses[key];
-        S.archive.push({ id: newId(), name: h.meta?.label || '따로 쓰던 집', owner: h.meta?.owner || '', ownerName: h.meta?.ownerName || '', saved_at: h.meta?.created_at || Date.now(), house: h });
+        S.archive.push({ id: newId(), no: ++no, memo: '', name: h.meta?.label || '따로 쓰던 집', owner: h.meta?.owner || '', charName: h.meta?.ownerName || '', userName: '', saved_at: h.meta?.created_at || Date.now(), char: h, user: null });
         delete S.houses[key];
     }
 }
@@ -131,30 +137,39 @@ async function readPersona() {
 }
 // 일기와 앨범(밥·사진·메모·기념일)은 캐릭터 쪽에 한 권만 둔다. 옷장·방·물건·차림·설정은 집마다 따로
 const BOOK_KEYS = new Set(['meals', 'album', 'days', 'dates']);
-function charWho() { const ch = curChar(); return ch ? { name: ch.name, avatar: ch.avatar, isUser: false, token: '{{char}}', key: 'char' } : null; }
+function pid() { return personaAvatar || ctx().name1 || 'User'; }
+// 집의 키(hkey)는 캐릭터와 페르소나의 짝으로 만든다: 캐릭터나 페르소나가 바뀌면 새 이야기라서 두 집 다 새로 시작한다
+function charWho() { const ch = curChar(); return ch ? { name: ch.name, avatar: ch.avatar, hkey: `${ch.avatar}::${pid()}`, legacy: ch.avatar, isUser: false, token: '{{char}}', key: 'char' } : null; }
 function userWho() {
-    if (!curChar()) return null;
+    const ch = curChar();
+    if (!ch) return null;
     const name = ctx().name1 || 'User';
-    return { name, avatar: 'persona:' + (personaAvatar || name), isUser: true, token: '{{user}}', key: 'user' };
+    return { name, avatar: 'persona:' + pid(), hkey: `persona:${pid()}::${ch.avatar}`, legacy: 'persona:' + pid(), isUser: true, token: '{{user}}', key: 'user' };
 }
 /** 지금 집 탭에서 보고 있는 집의 주인: 캐릭터 또는 나(페르소나) */
 function subj() { return st.who === 'user' ? userWho() : charWho(); }
-function houseKey() { return subj()?.avatar || null; }
+function houseKey() { return subj()?.hkey || null; }
 function prepHouse(h, who) {
     const d = newHouse();
     for (const k of Object.keys(d)) if (h[k] === undefined) h[k] = d[k];
     for (const k of Object.keys(d.settings)) if (h.settings[k] === undefined) h.settings[k] = d.settings[k];
     if (!h.meta) h.meta = { owner: who.avatar, ownerName: who.name, created_at: Date.now() };
+    if (h.settings.keepReset === undefined) { h.settings.keepReset = true; h.settings.roomKeep = false; }   // 이전 그림을 참고로 이어 그리는 건 기본으로 끈다
     if (h.seeded === undefined) h.seeded = !!(h.room.length || h.wardrobe.length || h.books.length);   // 예전 집은 다시 채우지 않는다
     return h;
 }
 function rawHouse(who) {
     if (!who) return null;
-    if (!S.houses[who.avatar]) S.houses[who.avatar] = newHouse();
-    return prepHouse(S.houses[who.avatar], who);
+    adopt(who);
+    if (!S.houses[who.hkey]) S.houses[who.hkey] = newHouse();
+    return prepHouse(S.houses[who.hkey], who);
 }
 /** 있으면 돌려주고 없으면 만들지 않는다 */
-function peekHouse(key) { const w = key === 'user' ? userWho() : charWho(); return w && S.houses[w.avatar] ? prepHouse(S.houses[w.avatar], w) : null; }
+function peekHouse(key) { const w = key === 'user' ? userWho() : charWho(); if (w) adopt(w); return w && S.houses[w.hkey] ? prepHouse(S.houses[w.hkey], w) : null; }
+/** v0.8까지 캐릭터만으로(또는 페르소나만으로) 저장하던 집을, 처음 여는 짝이 이어받는다 */
+function adopt(who) {
+    if (!S.houses[who.hkey] && S.houses[who.legacy]) { S.houses[who.hkey] = S.houses[who.legacy]; delete S.houses[who.legacy]; ctx().saveSettingsDebounced(); }
+}
 /** 지금 보는 집. 내 집일 때도 일기·앨범은 캐릭터 쪽 한 권을 가리킨다 */
 function house() {
     const who = subj();
@@ -166,11 +181,11 @@ function house() {
 }
 function whoOf(e) { return e.who || 'char'; }
 function whoMeal(m) { return m.who || (m.together ? 'both' : 'char'); }
-function whoName(k) { return k === 'both' ? '같이' : k === 'user' ? '나' : (curChar()?.name || '캐릭터'); }
+function whoName(k) { return k === 'both' ? '같이' : k === 'user' ? (ctx().name1 || '나') : (curChar()?.name || '캐릭터'); }
 /** v0.7에서 내 집에 따로 남긴 일기·앨범을 지금 캐릭터의 한 권으로 옮긴다(한 번) */
 function migratePersona() {
     const w = userWho(); const c = charWho();
-    const pu = w && S.houses[w.avatar];
+    const pu = w && peekHouse('user');
     if (!pu || !c || !['meals', 'album', 'days', 'dates'].some(k => pu[k]?.length)) return;
     const book = rawHouse(c);
     for (const m of pu.meals || []) book.meals.push({ ...m, who: m.together ? 'both' : 'user' });
@@ -181,14 +196,46 @@ function migratePersona() {
     ctx().saveSettingsDebounced();
 }
 function hasStuff(h) { return !!(h && (h.room.length || h.wardrobe.length || h.books.length || h.meals.length || h.album.length || h.days.length || h.outfits.length || h.dates.length)); }
-/** 지금 집을 아카이브에 한 벌 넣는다 */
-function archiveNow(name) {
-    const who = subj(); const h = rawHouse(who);
-    if (!h || !who || !hasStuff(h)) return null;
+function storyHasStuff() { return hasStuff(peekHouse('char')) || hasStuff(peekHouse('user')); }
+/** 지금 이야기(두 집 + 일기 + 앨범)를 저장 목록에 한 줄로 넣는다 */
+function saveStory(title, memo = '') {
+    const c = charWho(), u = userWho();
+    if (!c || !storyHasStuff()) return null;
     const d = new Date();
-    const entry = { id: newId(), name: name || `${d.getMonth() + 1}월 ${d.getDate()}일 ${pad(d.getHours())}:${pad(d.getMinutes())}의 집`, owner: who.avatar, ownerName: who.name, saved_at: Date.now(), house: structuredClone(h) };
+    const entry = { id: newId(), no: Math.max(0, ...S.archive.map(a => a.no || 0)) + 1, name: title || `${c.name} × ${u.name}`, memo, saved_at: Date.now(),
+        owner: c.avatar, charName: c.name, userName: u.name, char: structuredClone(rawHouse(c)), user: peekHouse('user') ? structuredClone(rawHouse(u)) : null };
+    void d;
     S.archive.push(entry);
     return entry;
+}
+function saveCount(a) {
+    const c = a.char || {}, u = a.user || {};
+    const n = k => (c[k]?.length || 0) + (u[k]?.length || 0);
+    return `방 ${n('room')} · 옷 ${n('wardrobe')} · 물건 ${n('books')} · 사진 ${(c.album || []).filter(e => e.file).length} · 일기 ${new Set([...(c.days || []).map(x => x.date), ...(c.meals || []).map(m => dayOf(m.created_at))]).size}일`;
+}
+function saveStamp(ts) { const d = new Date(ts); return `${String(d.getFullYear()).slice(2)}.${pad(d.getMonth() + 1)}.${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`; }
+function savesHtml() {
+    const c = charWho(), u = userWho();
+    const list = [...S.archive].sort((a, b) => (b.owner === c.avatar) - (a.owner === c.avatar) || b.saved_at - a.saved_at);
+    const row = a => `<div role="button" tabindex="0" class="ah-brow ${a.owner === c.avatar ? '' : 'ah-other'}" data-act="saveOpen" data-id="${a.id}">
+        <span class="ah-bno">${pad(a.no || 0)}</span>
+        <span class="ah-btitle"><b>${esc(a.name)}</b><small>${esc(a.charName || '')} × ${esc(a.userName || '')} · ${saveCount(a)}</small>${a.memo ? `<small class="ah-bmemo">${esc(a.memo)}</small>` : ''}</span>
+        <span class="ah-bdate">${saveStamp(a.saved_at)}</span></div>`;
+    return `<div class="ah-sub">${btn('setBack', '‹', 'ah-round', 'title="설정으로"')}<b>저장 · 불러오기</b></div>
+    <div class="ah-setcard"><h4>지금 이야기</h4><div class="ah-big ah-nom">${esc(c.name)} × ${esc(u.name)}</div><div class="ah-dim">${storyHasStuff() ? saveCount({ char: peekHouse('char'), user: peekHouse('user') }) : '아직 비어 있어요'}</div>
+        <div class="ah-row ah-wrap">${btn('saveNew', `${icon('fa-floppy-disk')} 새 칸에 저장`, 'ah-pill ah-dark')}${btn('storyNew', `${icon('fa-rotate-left')} 처음부터 새로 시작`, 'ah-pill ah-soft')}</div></div>
+    <div class="ah-board"><div class="ah-bhead"><span class="ah-bno">번호</span><span class="ah-btitle">제목</span><span class="ah-bdate">저장한 때</span></div>
+        ${list.map(row).join('') || '<div class="ah-empty ah-short">저장한 이야기가 없어요.</div>'}</div>
+    <div class="ah-dim">캐릭터나 페르소나가 바뀌면 새 이야기라서 두 집이 비어서 시작해요. 이어 가고 싶은 이야기는 여기서 불러옵니다. 줄을 누르면 제목과 메모를 고치고, 불러오거나 덮어쓸 수 있어요.</div>`;
+}
+function saveSheetHtml(a) {
+    const pic = (a.char?.album || []).filter(e => e.kind === 'room' && e.file).sort((x, y) => y.created_at - x.created_at)[0];
+    return `<h3>${pad(a.no || 0)}번 저장</h3>${pic ? `<img class="ah-full" src="${src(pic.file)}" alt="">` : ''}
+        <div class="ah-dim">${esc(a.charName || '')} × ${esc(a.userName || '')} · ${saveStamp(a.saved_at)} · ${saveCount(a)}</div>
+        <label>제목<input class="ah-in" data-scope="aname" data-key="${a.id}" value="${esc(a.name)}"></label>
+        <label>메모<textarea class="ah-in" rows="2" data-scope="amemo" data-key="${a.id}" placeholder="알아보기 위한 메모. 어디까지 진행했는지 등">${esc(a.memo)}</textarea></label>
+        <div class="ah-rowbtn">${btn('saveOver', '지금 상태로 덮어쓰기', 'ah-no', `data-id="${a.id}"`)}${btn('saveLoad', '불러오기', 'ah-yes', `data-id="${a.id}"`)}</div>
+        <div class="ah-opt ah-warn" role="button" tabindex="0" data-act="saveDel" data-id="${a.id}">이 저장 지우기</div>`;
 }
 function folder() { const w = subj(); return 'AtHome-' + ((w?.isUser ? 'me-' : '') + (w?.name || 'char')).replace(/[\\/:*?"<>|]/g, '_'); }
 const here = it => !it.removed_at;
@@ -249,7 +296,7 @@ async function uploadB64(b64, format, name) {
 }
 function fileInUse(_h, p) {
     if (!p) return true;
-    for (const h of [...Object.values(S.houses), ...(S.archive || []).map(a => a.house)]) {   // 아카이브에 넣은 집도 같은 사진을 쓴다
+    for (const h of [...Object.values(S.houses), ...(S.archive || []).flatMap(a => [a.char, a.user]).filter(Boolean)]) {   // 아카이브에 넣은 집도 같은 사진을 쓴다
         for (const coll of Object.keys(COLLS)) if ((h[coll] || []).some(x => x.image === p)) return true;
         if ((h.meals || []).some(m => m.photo === p) || (h.album || []).some(e => e.file === p)) return true;
     }
@@ -472,11 +519,10 @@ function refreshPrompt() {
     const ch = curChar();
     if (S.inject && ch) {
         const full = h => h && (h.room?.length || h.wardrobe?.length || h.books?.length || h.meals?.length || h.settings?.place);
-        const hc = S.houses[ch.avatar];
-        if (full(hc)) text = '[At Home: {{char}}\'s home as it is right now, furnished by {{user}}. Background knowledge only. {{char}} lives with these things and may bring them up when it fits naturally; never list them unprompted.]\n' + stateText(prepHouse(hc, { avatar: ch.avatar, name: ch.name }));
-        const pk = 'persona:' + (personaAvatar || c.name1 || 'User');
-        const hu = S.houses[pk];
-        if (full(hu)) text += (text ? '\n' : '') + '[At Home: {{user}}\'s own home as it is right now. Background knowledge only; {{char}} knows it only as far as the story has shown it.]\n' + stateText(prepHouse(hu, { avatar: pk, name: c.name1 }), false);
+        const hc = peekHouse('char');
+        if (full(hc)) text = '[At Home: {{char}}\'s home as it is right now, furnished by {{user}}. Background knowledge only. {{char}} lives with these things and may bring them up when it fits naturally; never list them unprompted.]\n' + stateText(hc);
+        const hu = peekHouse('user');
+        if (full(hu)) text += (text ? '\n' : '') + '[At Home: {{user}}\'s own home as it is right now. Background knowledge only; {{char}} knows it only as far as the story has shown it.]\n' + stateText(hu, false);
         text = c.substituteParams(text);
     }
     c.setExtensionPrompt(PROMPT_KEY, text, 1, Number(S.injectDepth) || 0, false, 0);
@@ -514,7 +560,7 @@ function buildJob(h, o) {
     } else if (kind === 'room') {
         const items = h.room.filter(here);
         ids = items.map(it => it.id);
-        const prev = h.settings.roomKeep ? latest(h, 'room') : null;
+        const prev = h.settings.roomKeep && !o.fresh ? latest(h, 'room') : null;
         if (prev) addRef(prev.file, 'the room so far: keep its layout, camera angle and mood, and change only what differs from the list');
         items.forEach(it => addRef(it.image, `"${it.name}"${it.spot ? ` (${it.spot})` : ''}`));
         const withPhoto = items.some(it => it.image);
@@ -564,7 +610,7 @@ function buildJob(h, o) {
         let setting = '', settingTask = '';
         if (o.place === 'char' || o.place === 'user') {
             const hp = peekHouse(o.place); const pw = o.place === 'user' ? userWho() : charWho();
-            const roomPic = hp ? latest(h, 'room', o.place) : null;
+            const roomPic = hp && hp.settings.roomKeep && !o.fresh ? latest(h, 'room', o.place) : null;   // 이전에 뽑은 방 그림은 '이어 그리기'를 켰을 때만 참고로 쓴다
             if (roomPic) addRef(roomPic.file, `the setting: ${pw.name}'s room, keep its layout and mood`);
             const things = hp ? hp.room.filter(here) : [];
             setting = `Setting: ${pw.name}'s home${hp?.settings.place ? ` (${hp.settings.place})` : ''}${things.length ? `, with ${things.map(describe).join('; ')}` : ''}`;
@@ -695,7 +741,7 @@ function startGenerate(o) {
     if (st.jobs.size >= MAX_JOBS) { toast('info', `한 번에 ${MAX_JOBS}장까지만 뽑아요. 조금 기다려 주세요.`); return false; }
     let job;
     try { job = buildJob(h, o); } catch (e) { toast('warning', e.message); return false; }
-    const entry = { id: newId(), created_at: Date.now(), file: null, kind: job.kind, source: 'generated', who: job.who || st.who, prompt: job.prompt || '', caption: job.caption, item_ids: job.item_ids, status: 'pending', error: null, reference: false, favorite: false };
+    const entry = { id: newId(), created_at: Date.now(), file: null, kind: job.kind, source: 'generated', who: job.who || st.who, gen: { kind: o.kind, item_ids: o.item_ids || [], cast: o.cast, place: o.place, size: o.size, note: o.note || '', base_id: o.base_id }, prompt: job.prompt || '', caption: job.caption, item_ids: job.item_ids, status: 'pending', error: null, reference: false, favorite: false };
     h.album.push(entry);
     st.jobs.add(entry.id);
     save(); render();
@@ -719,7 +765,7 @@ function failStaleJobs() {
     for (const h of Object.values(S.houses)) for (const e of h.album || []) {
         if ((e.status === 'pending' && !st.jobs.has(e.id)) || e.status === 'failed') { e.status = 'drop'; n++; }
     }
-    if (n) { for (const h of [...Object.values(S.houses), ...(S.archive || []).map(a => a.house)]) if (h.album) h.album = h.album.filter(e => e.status !== 'drop'); ctx().saveSettingsDebounced(); }
+    if (n) { for (const h of [...Object.values(S.houses), ...(S.archive || []).flatMap(a => [a.char, a.user]).filter(Boolean)]) if (h.album) h.album = h.album.filter(e => e.status !== 'drop'); ctx().saveSettingsDebounced(); }
 }
 
 /* ───────── 하루 기록 ───────── */
@@ -745,7 +791,7 @@ function dayEvents(h, date) {
     for (const key of ['char', 'user']) {
         const hh = peekHouse(key);
         if (!hh) continue;
-        const whose = key === 'user' ? '내 ' : '';
+        const whose = key === 'user' ? `${whoName('user')}의 ` : '';
         const tok = key === 'user' ? '{{user}}\'s own' : '{{char}}\'s';
         for (const [coll, def] of Object.entries(COLLS)) for (const it of hh[coll]) {
             if (!it.seed && dayOf(it.created_at) === date) ev.push({ type: 'in', id: it.id, img: it.image, sub: it.note, reply: it, t: it.created_at, k: whose + def.title, ko: `${it.name} 들임`, en: `added to ${tok} ${def.en.toLowerCase()}: ${it.name}` });
@@ -799,10 +845,10 @@ function homeHtml(h, ch) {
     return `
     <div class="ah-hero ${roomPic ? '' : 'ah-bare'}">
         ${roomPic ? `<img loading="lazy" decoding="async" src="${src(roomPic.file)}" alt="방 그림" role="button" data-act="shot" data-id="${roomPic.id}"><div class="ah-shade"></div>` : ''}
-        <div class="ah-who ah-onhero2">${btn('who', esc(curChar().name), `ah-whob ${st.who === 'char' ? 'ah-sel' : ''}`, 'data-who="char"')}${btn('who', '나', `ah-whob ${st.who === 'user' ? 'ah-sel' : ''}`, `data-who="user" title="내 집 · ${esc(ctx().name1 || '')}"`)}</div>
+        <div class="ah-who ah-onhero2">${btn('who', esc(curChar().name), `ah-whob ${st.who === 'char' ? 'ah-sel' : ''}`, 'data-who="char"')}${btn('who', esc(whoName('user')), `ah-whob ${st.who === 'user' ? 'ah-sel' : ''}`, 'data-who="user"')}</div>
         <div class="ah-tr">${btn('pic', icon('fa-sliders'), 'ah-round', 'title="방 구도 설정"')}</div>
         <div class="ah-ht"><h1>${esc(ch.name)}의 집</h1><small>${roomPic ? shortDate(roomPic.created_at) + '에 뽑은 방' : '아직 방 그림이 없어요'}</small></div>
-        ${btn('gen', roomPic ? '다시 뽑기' : '방 그림 뽑기', 'ah-pill ah-heroact', 'data-kind="room"')}
+        ${roomPic ? btn('regen', `${icon('fa-rotate')} 다시 뽑기`, 'ah-pill ah-heroact', `data-id="${roomPic.id}"`) : btn('gen', '방 그림 뽑기', 'ah-pill ah-heroact', 'data-kind="room"')}
         ${roomBusy ? '<span class="ah-wait">뽑는 중…</span>' : ''}
     </div>
     <div class="ah-homebody">${startCards(h, ch)}<div class="ah-bento">
@@ -835,7 +881,7 @@ function pageHtml(h, ch) {
         const done = latest(h, kind), busy = h.album.some(e => e.status === 'pending' && e.kind === kind);
         body += `<div class="ah-slim">${done ? `<img loading="lazy" decoding="async" src="${src(done.file)}" alt="" role="button" data-act="shot" data-id="${done.id}">` : ''}
             <span>${busy ? '그림을 뽑는 중…' : done ? `${shortDate(done.created_at)}에 뽑은 ${kind === 'outfit' ? '모습' : '방 그림'}` : kind === 'outfit' ? '아직 입혀 본 적이 없어요.' : '아직 방 그림이 없어요.'}</span>
-            ${btn('gen', kind === 'outfit' ? '입혀보기' : done ? '다시 뽑기' : '방 그림 뽑기', 'ah-pill ah-soft', `data-kind="${kind}"`)}</div>`;
+            ${kind === 'room' && done ? btn('regen', `${icon('fa-rotate')} 다시 뽑기`, 'ah-pill ah-soft', `data-id="${done.id}"`) : btn('gen', kind === 'outfit' ? '입혀보기' : '방 그림 뽑기', 'ah-pill ah-soft', `data-kind="${kind}"`)}</div>`;
     }
     if (coll === 'wardrobe') {
         const o = todayOutfit(h);
@@ -920,7 +966,7 @@ function startCards(h, ch) {
     if (st.seeding.has(key)) out += `<div class="ah-start"><b>${esc(ch.name)}의 집을 둘러보는 중…</b><span>캐릭터 시트를 읽고 원래 있던 가구와 물건을 채우고 있어요.</span></div>`;
     else if (!h.seeded) out += `<div class="ah-start"><b>아직 빈 집이에요</b><span>${st.seedFailed.has(key) ? '모델이 답하지 못했어요. 연결을 확인하고 다시 해 보세요.' : '캐릭터 시트에 맞게 가구 3개와 물건 3개를 먼저 채울 수 있어요.'}</span>
         <div class="ah-row">${btn('seed', '원래 있던 것 채우기', 'ah-pill ah-dark')}${btn('seedSkip', '빈 집으로 시작', 'ah-pill ah-soft')}</div></div>`;
-    if (!faces(h).length) out += `<div class="ah-start"><b>기준 사진 넣기</b><span>${ch.isUser ? '내' : esc(ch.name) + '의'} 얼굴 사진을 한 장 넣어 두면, 입은 모습을 뽑을 때 그 얼굴에 맞춰 그려요.</span>
+    if (!faces(h).length) out += `<div class="ah-start"><b>기준 사진 넣기</b><span>${esc(ch.name)}의 얼굴 사진을 한 장 넣어 두면, 입은 모습을 뽑을 때 그 얼굴에 맞춰 그려요.</span>
         <div class="ah-row">${btn('refUpload', `${icon('fa-upload')} 사진 올리기`, 'ah-pill ah-dark', `data-who="${ch.key}"`)}${btn('avatarRef', `${icon('fa-user')} 아바타 쓰기`, 'ah-pill ah-soft', `data-who="${ch.key}"`)}</div></div>`;
     return out;
 }
@@ -932,7 +978,7 @@ function albumHtml(h) {
     const list = h.album.filter(e => (w === 'all' || whoOf(e) === w) && (f === 'all' || (f === 'fav' ? e.favorite : f === 'ref' ? e.reference : e.kind === f))).sort((a, b) => b.created_at - a.created_at);
     const shape = e => e.kind === 'room' ? 'ah-hw' : e.kind === 'item' ? 'ah-hs' : '';
     return `<div class="ah-sub"><b>앨범</b>${btn('gen', '그림 뽑기', 'ah-pill', 'data-kind="free"')}${btn('upload', '사진 올리기', 'ah-pill')}</div>
-    <div class="ah-who ah-who4">${[['all', '전체'], ['char', whoName('char')], ['user', '나'], ['both', '같이']].map(([k, v]) => btn('albumWho', esc(v), `ah-whob ${k === w ? 'ah-sel' : ''}`, `data-val="${k}"`)).join('')}</div>
+    <div class="ah-who ah-who4">${[['all', '전체'], ['char', whoName('char')], ['user', whoName('user')], ['both', '같이']].map(([k, v]) => btn('albumWho', esc(v), `ah-whob ${k === w ? 'ah-sel' : ''}`, `data-val="${k}"`)).join('')}</div>
     <div class="ah-filters">${Object.entries(filters).map(([k, v]) => btn('filter', v, `ah-fchip ${k === f ? 'ah-sel' : ''}`, `data-f="${k}"`)).join('')}</div>
     ${list.length ? `<div class="ah-album">${list.map(e => `<div role="button" tabindex="0" class="ah-shot" data-act="shot" data-id="${e.id}">
         ${e.status === 'done' && e.file ? `<img loading="lazy" decoding="async" src="${src(e.file)}" alt="${esc(e.caption)}">` : `<div class="ah-hold ${shape(e)}"></div>`}
@@ -957,11 +1003,7 @@ function setHtml(h, ch) {
     let profiles = [];
     try { profiles = ctx().ConnectionManagerRequestService.getSupportedProfiles(); } catch { /* 연결 관리자 없음 */ }
     const keyPh = { openai: 'sk-...', gemini: 'Gemini API 키', compat: '키 (없는 곳은 비워 둠)' }[prov];
-    const whoSwitch = `<div class="ah-who">${btn('who', esc(curChar().name), `ah-whob ${st.who === 'char' ? 'ah-sel' : ''}`, 'data-who="char"')}${btn('who', `나 · ${esc(ctx().name1 || '')}`, `ah-whob ${st.who === 'user' ? 'ah-sel' : ''}`, 'data-who="user"')}</div>`;
-    const mine = S.archive.filter(a => a.owner === ch.avatar).sort((a, b) => b.saved_at - a.saved_at);
-    const others = S.archive.filter(a => a.owner !== ch.avatar).sort((a, b) => b.saved_at - a.saved_at);
-    const arow = a => `<div class="ah-arow"><input class="ah-in" data-scope="aname" data-key="${a.id}" value="${esc(a.name)}"><div class="ah-dim">${esc(a.ownerName || '')} · ${dayOf(a.saved_at)} 저장 · 방 ${a.house.room?.length || 0} · 옷 ${a.house.wardrobe?.length || 0} · 물건 ${a.house.books?.length || 0} · 사진 ${(a.house.album || []).filter(e => e.file).length}</div>
-        <div class="ah-row">${btn('arcLoad', '불러오기', 'ah-pill ah-dark', `data-id="${a.id}"`)}${btn('arcDel', `${icon('fa-trash')} 지우기`, 'ah-pill ah-soft', `data-id="${a.id}"`)}</div></div>`;
+    const whoSwitch = `<div class="ah-who">${btn('who', esc(curChar().name), `ah-whob ${st.who === 'char' ? 'ah-sel' : ''}`, 'data-who="char"')}${btn('who', esc(whoName('user')), `ah-whob ${st.who === 'user' ? 'ah-sel' : ''}`, 'data-who="user"')}</div>`;
     return `<div class="ah-sub"><b>설정</b></div>
     ${whoSwitch}
     <div class="ah-setcard"><h4>그림 API</h4>
@@ -993,23 +1035,18 @@ function setHtml(h, ch) {
     <div class="ah-setcard" id="ah_sec_room"><h4>방 구도 · ${esc(ch.name)}</h4>
         ${chips('h', 'roomView', Object.entries(VIEWS).map(([k, v]) => [k, v[0]]), hs.roomView in VIEWS ? hs.roomView : 'wide')}
         <span class="ah-lbl2">그림 모양</span>${chips('h', 'roomSize', Object.entries(ROOM_SIZES).map(([k, v]) => [k, v[0]]), hs.roomSize in ROOM_SIZES ? hs.roomSize : '1536x1024')}
-        <span class="ah-lbl2">다시 뽑을 때</span>${chips('h', 'roomKeep', [['true', '이전 방 그림을 이어 그리기'], ['false', '구도를 새로 잡기']], !!hs.roomKeep)}
-        <div class="ah-dim">구도를 바꾼 뒤 처음 뽑을 때는 "구도를 새로 잡기"로 두세요.</div>
+        <span class="ah-lbl2">새 방 그림을 뽑을 때</span>${chips('h', 'roomKeep', [['false', '매번 새로 그리기 (권장)'], ['true', '이전 방 그림을 참고로 이어 그리기']], !!hs.roomKeep)}
+        <div class="ah-dim">이전 그림을 참고로 보내면 구도는 이어지지만 그림이 망가지는 일이 잦아요. "다시 뽑기"는 이 설정과 상관없이 항상 새로 그려요.</div>
         <label>구도에 덧붙일 말 (영어 권장)${ta('h', 'roomNote', hs.roomNote, 'evening, only the desk lamp is on')}</label>
     </div>
-    <div class="ah-setcard"><h4>아카이브 · ${esc(ch.name)}</h4>
-        <div class="ah-dim">집은 ${ch.isUser ? '페르소나' : '캐릭터'}마다 하나예요. 지금 집을 통째로 보관해 두고, 같은 이야기를 이어 갈 때 불러와요.</div>
-        <div class="ah-row ah-wrap">${btn('arcSave', '지금 집을 아카이브에 보관', 'ah-pill ah-dark')}${btn('arcFresh', '보관하고 빈 집으로 새로 시작', 'ah-pill ah-soft')}</div>
-        ${mine.map(arow).join('') || '<div class="ah-dim">아직 보관한 집이 없어요.</div>'}
-        ${others.length ? `<details class="ah-past"><summary>다른 주인의 집 ${others.length}</summary>${others.map(arow).join('')}</details>` : ''}
-    </div>
+    <div role="button" tabindex="0" class="ah-setcard ah-golink" data-act="saves"><h4>저장 · 불러오기</h4><div class="ah-dim">지금 이야기: ${esc(charWho().name)} × ${esc(userWho().name)} · 저장 ${S.archive.length}칸</div><span class="ah-go2">›</span></div>
     <div class="ah-setcard"><h4>${esc(ch.name)}의 집</h4>
         <span class="ah-lbl2">기준 사진 (얼굴을 맞추는 데 씀 · 최대 4장)</span>
         <div class="ah-refs">${h.album.filter(e => e.reference && e.file && whoOf(e) === ch.key).slice(-4).map(e => `<img role="button" tabindex="0" data-act="shot" data-id="${e.id}" src="${src(e.file)}" alt="기준 사진">`).join('') || '<em>아직 없어요</em>'}</div>
         <div class="ah-row ah-wrap">${btn('refUpload', `${icon('fa-upload')} 기준 사진 넣기`, 'ah-pill ah-soft', `data-who="${ch.key}"`)}${btn('avatarRef', `${icon('fa-user')} 아바타 쓰기`, 'ah-pill ah-soft', `data-who="${ch.key}"`)}</div>
         <label>생김새 (그림용)${ta('h', 'look', hs.look, '머리, 체형, 인상 등. 영어로 적으면 더 잘 따라요')}</label>
         <label>어떤 집인지${ta('h', 'place', hs.place, '오래된 원룸, 바닷가 오두막 등')}</label>
-        <label>${ch.isUser ? '내 집 그림에만' : '이 캐릭터에만'} 덧붙일 그림체${ta('h', 'style', hs.style, '비워도 됨')}</label>
+        <label>${esc(ch.name)}의 그림에만 덧붙일 그림체${ta('h', 'style', hs.style, '비워도 됨')}</label>
     </div>
     <div class="ah-setcard"><h4>한마디 · 롤플</h4>
         <span class="ah-lbl2">넣거나 남기면 캐릭터의 한마디 (그때마다 모델 1번)</span>${onoff('remark', '켜기', '끄기')}
@@ -1054,7 +1091,7 @@ function render() {
     if (!h) { main.innerHTML = `<div class="ah-empty">${ctx().groupId ? '그룹 채팅에서는 집을 열 수 없어요.<br>캐릭터 한 명과의 채팅에서 열어 주세요.' : '캐릭터를 먼저 골라 주세요.<br>고른 캐릭터의 집이 열려요.'}</div>`; return; }
     const active = document.activeElement;
     if (active && main.contains(active) && active.matches('textarea, input') && active.value && !st.force) return;   // 밥을 적는 중이면 다시 그리지 않는다
-    main.innerHTML = st.tab === 'set' ? setHtml(h, ch) : st.tab === 'diary' ? diaryHtml(h, ch) : st.tab === 'album' ? albumHtml(h) : st.page ? pageHtml(h, ch) : homeHtml(h, ch);
+    main.innerHTML = st.tab === 'set' ? (st.sub === 'saves' ? savesHtml() : setHtml(h, ch)) : st.tab === 'diary' ? diaryHtml(h, ch) : st.tab === 'album' ? albumHtml(h) : st.page ? pageHtml(h, ch) : homeHtml(h, ch);
     main.scrollTop = top;
 }
 function shortDate(ts) { const d = new Date(ts); return (d.getFullYear() !== new Date().getFullYear() ? d.getFullYear() + '.' : '') + (d.getMonth() + 1) + '.' + d.getDate(); }
@@ -1068,7 +1105,7 @@ function applyTheme() {
 }
 
 /* ───────── 시트 ───────── */
-const OPENERS = new Set(['add', 'refSheet', 'memoToday', 'addItem', 'addMeal', 'addDate', 'outfit', 'item', 'shot', 'gen', 'editItem', 'meal', 'memo']);
+const OPENERS = new Set(['saveOpen', 'regen', 'add', 'refSheet', 'memoToday', 'addItem', 'addMeal', 'addDate', 'outfit', 'item', 'shot', 'gen', 'editItem', 'meal', 'memo']);
 let sheetStack = [];   // 지나온 시트들(다시 열 때 쓸 동작)
 let curAct = null;     // 지금 시트를 열고 있는 동작
 let goingBack = false;
@@ -1130,7 +1167,7 @@ function addSheetHtml() {
     const q = (act, label, sub, attr = '', cls = '') => `<div role="button" tabindex="0" class="ah-qa-b ${cls}" data-act="${act}" ${attr}><b>${label}</b><span>${sub}</span></div>`;
     const n = { char: faces(null, 'char').length, user: faces(null, 'user').length };
     return `<h3>넣기</h3><div class="ah-qa">
-        ${q('refSheet', '기준 사진', n.char + n.user ? `얼굴을 맞춰 그릴 사진 · ${esc(whoName('char'))} ${n.char}장 · 나 ${n.user}장` : '얼굴을 맞춰 그릴 사진부터 넣어요', '', 'ah-qwide')}
+        ${q('refSheet', '기준 사진', n.char + n.user ? `얼굴을 맞춰 그릴 사진 · ${esc(whoName('char'))} ${n.char}장 · ${esc(whoName('user'))} ${n.user}장` : '얼굴을 맞춰 그릴 사진부터 넣어요', '', 'ah-qwide')}
         ${q('addItem', '옷', '옷장에 넣기', 'data-coll="wardrobe"')}
         ${q('addItem', '가구', '방에 들이기', 'data-coll="room"')}
         ${q('addItem', '물건', '책, 잡화, 소지품', 'data-coll="books"')}
@@ -1138,10 +1175,10 @@ function addSheetHtml() {
         ${q('gen', '그림 뽑기', '캐릭터, 나, 또는 둘이 같이', 'data-kind="free"', 'ah-qwide')}
         ${q('upload', '사진 올리기', '앨범에 그냥 사진')}
         ${q('addDate', '기념일', '달력에 표시만')}</div>
-        <div class="ah-dim">옷·가구·물건은 지금 보고 있는 집(${esc(subj().isUser ? '내 집' : subj().name + '의 집')})에 들어가요.</div>`;
+        <div class="ah-dim">옷·가구·물건은 지금 보고 있는 집(${esc(subj().name)}의 집)에 들어가요.</div>`;
 }
 function refSheetHtml() {
-    const row = key => { const n = faces(null, key).length; return `<div class="ah-setcard"><h4>${esc(key === 'user' ? `나 · ${ctx().name1 || ''}` : whoName('char'))}</h4><div class="ah-dim">${n ? `지금 ${n}장 (최대 4장까지 씀)` : '아직 없어요'}</div>
+    const row = key => { const n = faces(null, key).length; return `<div class="ah-setcard"><h4>${esc(whoName(key))}</h4><div class="ah-dim">${n ? `지금 ${n}장 (최대 4장까지 씀)` : '아직 없어요'}</div>
         <div class="ah-row ah-wrap">${btn('refUpload', `${icon('fa-upload')} 사진 올리기`, 'ah-pill ah-dark', `data-who="${key}"`)}${btn('avatarRef', `${icon('fa-user')} 아바타 쓰기`, 'ah-pill ah-soft', `data-who="${key}"`)}</div></div>`; };
     return `<h3>기준 사진</h3><div class="ah-dim">얼굴이 잘 보이는 사진을 넣어 두면, 그림을 뽑을 때 같이 보내서 그 얼굴에 맞춰 그려요. 둘이 같이 뽑으려면 양쪽 다 넣어 주세요.</div>${row('char')}${row('user')}`;
 }
@@ -1183,7 +1220,7 @@ function mealFormHtml() {
 function outfitFormHtml(h) {
     const o = todayOutfit(h);
     const items = h.wardrobe.filter(here);
-    const title = `${esc(subj().isUser ? '나' : subj().name)}의 오늘 차림`;
+    const title = `${esc(subj().name)}의 오늘 차림`;
     if (!items.length) return `<h3>${title}</h3><div class="ah-empty">옷장이 비어 있어요.<br>먼저 옷을 넣어 주세요.</div>`;
     return `<h3>${title}</h3>${chipsHtml('items', items.map(it => [it.id, it.name]), o?.item_ids || [], true)}
         <label>메모<input class="ah-in" name="note" value="${esc(o?.note)}" placeholder="소매를 걷었다 등"></label>
@@ -1217,9 +1254,9 @@ function genFormHtml(h, kind, id) {
     } else {
         body = `<label>어떤 그림<textarea class="ah-in" name="note" rows="3" placeholder="그리고 싶은 장면"></textarea></label>
             <span class="ah-lbl">모양</span>${chipsHtml('size', Object.entries(FREE_SIZES).map(([k, v]) => [k, v[0]]), '1024x1024')}
-            <span class="ah-lbl">누가 나오나</span>${chipsHtml('cast', [['char', whoName('char')], ['user', '나'], ['both', '둘 다'], ['none', '사람 없이']], st.who)}
-            <div class="ah-dim">기준 사진: ${esc(whoName('char'))} ${faces(null, 'char').length}장 · 나 ${faces(null, 'user').length}장. 없는 쪽은 글 묘사로만 그려요. 오늘 차림을 골라 뒀으면 그 옷을 입혀요.</div>
-            <span class="ah-lbl">어디서</span>${chipsHtml('place', [['', '적은 대로'], ['char', `${whoName('char')}의 집`], ['user', '내 집']], '')}
+            <span class="ah-lbl">누가 나오나</span>${chipsHtml('cast', [['char', whoName('char')], ['user', whoName('user')], ['both', '둘 다'], ['none', '사람 없이']], st.who)}
+            <div class="ah-dim">기준 사진: ${esc(whoName('char'))} ${faces(null, 'char').length}장 · ${esc(whoName('user'))} ${faces(null, 'user').length}장. 없는 쪽은 글 묘사로만 그려요. 오늘 차림을 골라 뒀으면 그 옷을 입혀요.</div>
+            <span class="ah-lbl">어디서</span>${chipsHtml('place', [['', '적은 대로'], ['char', `${whoName('char')}의 집`], ['user', `${whoName('user')}의 집`]], '')}
             ${allHere(h).length ? `<span class="ah-lbl">그림에 넣을 것 (사진이 있으면 참고로 보냄)</span>${chipsHtml('items', allHere(h).map(it => [it.id, it.name + (it.image ? ' ●' : '')]), [], true)}` : ''}`;
     }
     const titles = { outfit: '입은 모습 뽑기', room: '방 그림 뽑기', item: '물건 그림 뽑기', edit: '고쳐 뽑기', free: '그림 뽑기' };
@@ -1228,6 +1265,21 @@ function genFormHtml(h, kind, id) {
         <details class="ah-past"><summary data-act="dry" data-kind="${kind}" data-id="${id || ''}">프롬프트 보기 · 고치기</summary><textarea class="ah-in" name="prompt" rows="6" placeholder="열면 지금 내용으로 프롬프트를 만들어 보여 줘요. 여기 적힌 글은 그대로 보냅니다."></textarea></details>
         <div class="ah-dim">${S.writer && kind !== 'edit' ? '고정 프롬프트(시점·화질) 뒤에, 모델이 캐릭터 시트를 읽고 쓴 묘사를 붙여서 보내요. ' : ''}${esc(provider)} · 누를 때마다 API 요금이 나가요.${refsOk() ? '' : ' 이 API로는 참고 사진을 보내지 않고 글로만 그려요.'}${hasKey ? '' : ' <b>API 키가 아직 없어요 (아래 설정 탭).</b>'}</div>
         ${btn('runGen', `${icon('fa-wand-magic-sparkles')} 뽑기`, 'ah-yes ah-wide', `data-kind="${kind}" data-id="${id || ''}"`)}`;
+}
+function regenOptions(e) {
+    const g = e.gen || { kind: ['outfit', 'room', 'item'].includes(e.kind) ? e.kind : 'free', item_ids: e.item_ids || [], note: e.caption || '' };
+    const o = { ...g, fresh: true };
+    delete o.base_id;                                   // 고쳐 뽑은 그림도 다시 뽑을 때는 바탕 그림을 쓰지 않는다
+    if (o.kind === 'free' && !o.note) o.note = e.caption || 'the same scene';
+    return o;
+}
+function regenFormHtml(h, e) {
+    let n = 0;
+    try { n = buildJob(h, regenOptions(e)).refs.length; } catch { /* 옷이 지워진 경우 등 */ }
+    return `<h3>다시 뽑기</h3><div class="ah-dim">이전에 뽑은 그림은 참고로 보내지 않고 처음부터 새로 그려요. 지난번에 보낸 프롬프트예요. 고칠 곳이 있으면 고친 뒤 뽑으세요.</div>
+        <textarea class="ah-in" name="prompt" rows="10">${esc(e.prompt)}</textarea>
+        <div class="ah-dim">같이 보내는 참고 사진 ${n}장(기준 사진과 옷·가구·물건 사진만). 새 그림은 앨범에 따로 들어가고, 지금 그림은 그대로 남아요. 누를 때마다 API 요금이 나가요.</div>
+        ${btn('runRegen', `${icon('fa-rotate')} 이 프롬프트로 다시 뽑기`, 'ah-yes ah-wide', `data-id="${e.id}"`)}`;
 }
 function shotSheetHtml(h, id) {
     const e = h.album.find(x => x.id === id);
@@ -1244,11 +1296,13 @@ function shotSheetHtml(h, id) {
             ${btn('fav', `${icon('fa-star')} ${e.favorite ? '즐겨찾기 빼기' : '즐겨찾기'}`, `ah-pill ${e.favorite ? 'ah-sel' : ''}`, `data-id="${id}"`)}
             ${btn('ref', `${icon('fa-user')} ${e.reference ? '기준 사진 해제' : '기준 사진으로'}`, `ah-pill ${e.reference ? 'ah-sel' : ''}`, `data-id="${id}"`)}
             <a class="ah-btn ah-pill" href="${src(e.file)}" download="${esc(dlName(e))}">${icon('fa-download')} 저장하기</a>
+            ${e.source === 'generated' ? btn('regen', `${icon('fa-rotate')} 다시 뽑기`, 'ah-pill', `data-id="${id}"`) : ''}
             ${btn('gen', `${icon('fa-wand-magic-sparkles')} 고쳐 뽑기`, 'ah-pill', `data-kind="edit" data-id="${id}"`)}
             ${btn('delShot', `${icon('fa-trash')} 지우기`, 'ah-pill', `data-id="${id}"`)}
         </div>
         ${e.prompt ? `<details class="ah-past"><summary>보낸 프롬프트</summary><div class="ah-dim">${esc(e.prompt)}</div></details>` : ''}`;
 }
+function filesOf(houses) { return houses.filter(Boolean).flatMap(h => [...(h.album || []).map(e => e.file), ...(h.meals || []).map(m => m.photo), ...Object.keys(COLLS).flatMap(c => (h[c] || []).map(x => x.image))]).filter(Boolean); }
 function dlName(e) {
     const ext = (/\.(\w+)$/.exec(e.file || '') || [0, 'png'])[1];
     return `athome-${(e.caption || KINDS[e.kind] || 'photo').replace(/[^0-9A-Za-z가-힣]+/g, '_').slice(0, 30)}-${dayOf(e.created_at)}.${ext}`;
@@ -1271,7 +1325,7 @@ async function act(name, el, fromSheet = false) {
     if (name === 'closeSheet') { closeSheet(); return; }
     if (!h) return;
     switch (name) {
-        case 'tab': if (d.tab === 'album' && st.tab !== 'album') st.albumWho = st.who; st.tab = d.tab; st.page = null; toTop(); break;
+        case 'tab': st.sub = null; if (d.tab === 'album' && st.tab !== 'album') st.albumWho = st.who; st.tab = d.tab; st.page = null; toTop(); break;
         case 'albumWho': st.albumWho = d.val; break;
         case 'refSheet': openSheet(refSheetHtml()); return;
         case 'mealWho': st.mealWho = d.val; keepMeal(); return;
@@ -1316,7 +1370,7 @@ async function act(name, el, fromSheet = false) {
             const b64 = await pickPhoto(); if (!b64) return;
             const e = { id: newId(), created_at: Date.now(), file: null, kind: 'upload', source: 'uploaded', who: w.key, prompt: '', caption: `${w.name} 기준 사진`, tags: [w.name, '얼굴'], desc: `${w.name}'s face, used as the reference for drawing`, item_ids: [], status: 'done', error: null, reference: true, favorite: false };
             try { e.file = await uploadB64(b64, 'jpg', e.id); } catch (err) { return toast('error', err.message); }
-            h.album.push(e); save(); toast('success', `${w.isUser ? '내' : w.name + '의'} 기준 사진으로 넣었어요`);
+            h.album.push(e); save(); toast('success', `${w.name}의 기준 사진으로 넣었어요`);
             st.force = true; render(); st.force = false; if (sheet?.origin?.name === 'refSheet') sheet.el.innerHTML = sheetWrap(refSheetHtml()); return;
         }
         case 'who': {
@@ -1325,34 +1379,59 @@ async function act(name, el, fromSheet = false) {
             st.who = d.who === 'user' ? 'user' : 'char'; st.page = null; closeSheet();
             st.force = true; render(); st.force = false; if (st.tab !== 'set') toTop(); maybeSeed(); return;
         }
-        case 'arcSave': {
-            const e = archiveNow();
-            if (!e) return toast('info', '보관할 게 아직 없어요.');
-            save(); toast('success', `「${e.name}」(으)로 보관했어요`); st.force = true; render(); st.force = false; return;
+        case 'regen': { const e = h.album.find(x => x.id === d.id); if (e) openSheet(regenFormHtml(h, e)); return; }
+        case 'runRegen': {
+            const e = h.album.find(x => x.id === d.id); if (!e) return;
+            const text = val('prompt');
+            if (!text) return toast('warning', '프롬프트가 비어 있어요');
+            const kw = whoOf(e) === 'user' ? 'user' : whoOf(e) === 'char' ? 'char' : st.who;
+            const back = st.who; st.who = kw;            // 그 그림 주인의 집 기준으로 참고 사진을 고른다
+            const ok = startGenerate({ ...regenOptions(e), prompt: text });
+            st.who = back;
+            if (ok) { closeSheet(); render(); }
+            return;
         }
-        case 'arcFresh': {
-            if (!hasStuff(rawHouse(ch))) return toast('info', '지금 집이 이미 비어 있어요.');
-            if (!await confirmAsk('지금 집을 아카이브에 보관하고, 빈 집으로 새로 시작할까요? 보관한 집은 언제든 다시 불러올 수 있어요.', '새로 시작')) return;
-            archiveNow();
-            S.houses[ch.avatar] = newHouse(); S.houses[ch.avatar].settings.look = h.settings.look;
-            save(); st.page = null; toast('success', '보관하고 새 집을 열었어요'); st.force = true; render(); st.force = false; maybeSeed(); return;
+        case 'saves': st.sub = 'saves'; toTop(); break;
+        case 'setBack': st.sub = null; toTop(); break;
+        case 'saveNew': {
+            const e = saveStory();
+            if (!e) return toast('info', '저장할 게 아직 없어요.');
+            save(); st.force = true; render(); st.force = false;
+            curAct = null; sheetStack = []; openSheet(saveSheetHtml(e), null, { name: 'saveOpen', data: { id: e.id } }); toast('success', `${pad(e.no)}번에 저장했어요. 제목과 메모를 적어 두세요.`); return;
         }
-        case 'arcLoad': {
+        case 'saveOpen': { const a = S.archive.find(x => x.id === d.id); if (a) openSheet(saveSheetHtml(a)); return; }
+        case 'saveOver': {
             const a = S.archive.find(x => x.id === d.id); if (!a) return;
-            if (!await confirmAsk(`「${esc(a.name)}」을(를) 불러올까요? 지금 집은 아카이브에 자동으로 보관한 뒤 바꿔요.`, '불러오기')) return;
-            if (hasStuff(rawHouse(ch))) archiveNow(`불러오기 전 · ${dateLabel(today())}`);
-            S.houses[ch.avatar] = structuredClone(a.house);
-            S.houses[ch.avatar].meta = { owner: ch.avatar, ownerName: ch.name, created_at: Date.now() };
-            S.houses[ch.avatar].seeded = true;
-            save(); st.page = null; toast('success', `「${a.name}」을(를) 불러왔어요`); st.force = true; render(); st.force = false; return;
+            if (!await confirmAsk(`${pad(a.no || 0)}번 「${esc(a.name)}」을(를) 지금 상태로 덮어쓸까요? 저장돼 있던 내용은 사라져요.`, '덮어쓰기')) return;
+            const c = charWho(), u = userWho();
+            const old = [a.char, a.user];
+            Object.assign(a, { saved_at: Date.now(), owner: c.avatar, charName: c.name, userName: u.name, char: structuredClone(rawHouse(c)), user: peekHouse('user') ? structuredClone(rawHouse(u)) : null });
+            save(); for (const f of filesOf(old)) dropFile(null, f);
+            closeSheet(); toast('success', `${pad(a.no || 0)}번에 덮어썼어요`); st.force = true; render(); st.force = false; return;
         }
-        case 'arcDel': {
+        case 'storyNew': {
+            if (!storyHasStuff()) return toast('info', '지금 이야기가 이미 비어 있어요.');
+            if (!await confirmAsk('지금 이야기를 새 칸에 저장하고, 두 집과 일기·앨범을 비워서 처음부터 시작할까요?', '새로 시작')) return;
+            saveStory(`${charWho().name} × ${userWho().name} · 새로 시작하기 전`);
+            S.houses[charWho().hkey] = newHouse(); S.houses[userWho().hkey] = newHouse();
+            save(); st.page = null; toast('success', '저장하고 새 이야기를 열었어요'); st.force = true; render(); st.force = false; maybeSeed(); return;
+        }
+        case 'saveLoad': {
             const a = S.archive.find(x => x.id === d.id); if (!a) return;
-            if (!await confirmAsk(`보관한 「${esc(a.name)}」을(를) 지울까요? 되돌릴 수 없어요.`)) return;
-            const files = [...(a.house.album || []).map(e => e.file), ...(a.house.meals || []).map(m => m.photo), ...Object.keys(COLLS).flatMap(c2 => (a.house[c2] || []).map(x => x.image))].filter(Boolean);
+            if (!await confirmAsk(`${pad(a.no || 0)}번 「${esc(a.name)}」을(를) 불러올까요? 지금 이야기는 새 칸에 자동으로 저장한 뒤 바꿔요.`, '불러오기')) return;
+            if (storyHasStuff()) saveStory(`자동 저장 · 불러오기 전`);
+            const c = charWho(), u = userWho();
+            if (a.char) { S.houses[c.hkey] = structuredClone(a.char); S.houses[c.hkey].meta = { owner: c.avatar, ownerName: c.name, created_at: Date.now() }; S.houses[c.hkey].seeded = true; }
+            if (a.user) { S.houses[u.hkey] = structuredClone(a.user); S.houses[u.hkey].meta = { owner: u.avatar, ownerName: u.name, created_at: Date.now() }; S.houses[u.hkey].seeded = true; }
+            save(); st.page = null; closeSheet(); toast('success', `${pad(a.no || 0)}번을 불러왔어요`); st.force = true; render(); st.force = false; return;
+        }
+        case 'saveDel': {
+            const a = S.archive.find(x => x.id === d.id); if (!a) return;
+            if (!await confirmAsk(`${pad(a.no || 0)}번 「${esc(a.name)}」 저장을 지울까요? 되돌릴 수 없어요.`)) return;
+            const files = filesOf([a.char, a.user]);
             S.archive = S.archive.filter(x => x !== a); save();
             for (const f of files) dropFile(null, f);
-            st.force = true; render(); st.force = false; return;
+            closeSheet(); st.force = true; render(); st.force = false; return;
         }
         case 'setChip': {
             setValue(d.scope, d.key, d.val);
@@ -1525,7 +1604,8 @@ function wire(el) {
         const t = e.target; const h = house();
         if (!h) return;
         if (t.dataset.key) {
-            if (t.dataset.scope === 'aname') { const a = S.archive.find(x => x.id === t.dataset.key); if (a) { a.name = clip(t.value, 40) || a.name; ctx().saveSettingsDebounced(); } return; }
+            if (t.dataset.scope === 'amemo') { const a = S.archive.find(x => x.id === t.dataset.key); if (a) { a.memo = clip(t.value, 200); ctx().saveSettingsDebounced(); st.force = true; render(); st.force = false; } return; }
+            if (t.dataset.scope === 'aname') { const a = S.archive.find(x => x.id === t.dataset.key); if (a) { a.name = clip(t.value, 40) || a.name; ctx().saveSettingsDebounced(); st.force = true; render(); st.force = false; } return; }
             if (t.dataset.scope === 'model') {
                 if (t.value === '__custom') { st.customModel = true; } else { st.customModel = false; S[t.dataset.key] = t.value; save(); }
                 st.force = true; render(); st.force = false; return;
@@ -1623,7 +1703,10 @@ jQuery(async () => {
     c.eventSource.on(E.CHAT_CHANGED, async () => { await readPersona(); if (mainPopup?.dlg?.open) migratePersona(); st.page = null; closeSheet(); refreshPrompt(); render(); if (mainPopup?.dlg?.open) maybeSeed(); });
     c.eventSource.on(E.GENERATION_STARTED, () => refreshPrompt());
     if (E.CHARACTER_RENAMED) c.eventSource.on(E.CHARACTER_RENAMED, (oldAvatar, newAvatar) => {
-        if (S.houses[oldAvatar] && !S.houses[newAvatar]) { S.houses[newAvatar] = S.houses[oldAvatar]; delete S.houses[oldAvatar]; }
+        for (const k of Object.keys(S.houses)) {
+            const nk = k === oldAvatar ? newAvatar : k.startsWith(oldAvatar + '::') ? newAvatar + k.slice(oldAvatar.length) : k.endsWith('::' + oldAvatar) ? k.slice(0, -oldAvatar.length) + newAvatar : k;
+            if (nk !== k && !S.houses[nk]) { S.houses[nk] = S.houses[k]; delete S.houses[k]; }
+        }
         for (const h of Object.values(S.houses)) if (h.meta?.owner === oldAvatar) h.meta.owner = newAvatar;
         for (const a of S.archive) if (a.owner === oldAvatar) a.owner = newAvatar;
         c.saveSettingsDebounced();
