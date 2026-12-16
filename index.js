@@ -2,7 +2,7 @@
  * 게임이 아니다: 게이지·레벨·알림·재촉이 없다. 그림은 "뽑기"를 누를 때만 만든다. */
 
 const MODULE = 'at_home';
-const VERSION = '0.10.0';
+const VERSION = '0.11.0';
 const PROMPT_KEY = 'at_home_state';
 const MAX_JOBS = 2;
 const ctx = () => SillyTavern.getContext();
@@ -13,6 +13,7 @@ const DEFAULTS = {
     remark: true,
     remarkLang: 'ko',
     profileId: '',
+    profileWork: '__same',
     provider: 'openai',
     openaiKey: '',
     openaiBase: 'https://api.openai.com/v1',
@@ -58,6 +59,7 @@ const FIXED_DEFAULTS = {
     quality: 'High quality and finely detailed, with coherent lighting and a clean composition. No text, no captions, no watermark, no interface elements.',
     outfit: 'Full-body portrait of a single person, the whole figure from head to shoes inside the frame, eye-level camera, vertical composition.',
     item: 'A single object centered on a plain neutral background, product-shot framing, soft even light.',
+    face: 'Passport-style ID photo of one person: head and shoulders, facing the camera straight on, calm neutral expression, plain pure white background, soft even frontal light, sharp focus on the face. Strikingly good-looking: a genuinely beautiful, well-proportioned, attractive face with clear healthy skin, believable rather than artificial.',
 };
 const OLD_QUALITY = 'High quality, detailed illustration with coherent lighting and a clean composition. No text, no captions, no watermark, no interface elements.';   // v0.4까지의 기본값(그림체가 섞여 있었다). 그대로 쓰던 사람만 새 기본값으로 바꾼다
 // 그림체: 자동(셋 중 하나) 또는 수동(직접 적기)
@@ -92,6 +94,9 @@ const COLLS = {
     wardrobe: { title: '옷장', icon: 'fa-shirt', add: '옷 넣기', cats: ['겉옷', '상의', '하의', '신발', '기타'], en: 'Wardrobe' },
     books: { title: '물건', icon: 'fa-box-open', add: '물건 넣기', cats: ['책', '잡화', '전자기기', '취미', '먹을 것', '기타'], en: 'Belongings' },   // 키 이름은 예전 '책장' 때 그대로
 };
+// 일기에 남기는 '한 일'의 종류
+const TYPES = { meal: ['먹은 것', 'a meal'], date: ['데이트', 'a date'], shop: ['쇼핑', 'shopping'], out: ['외출', 'an outing'], home: ['집에서', 'time at home'], etc: ['일상', 'something ordinary'] };
+function typeOf(m) { return m.type in TYPES ? m.type : 'meal'; }   // 종류가 생기기 전의 기록은 먹은 것이었다
 const KINDS = { outfit: '입은 모습', room: '방', item: '물건', free: '자유', upload: '올린 사진' };
 const SIZES = { outfit: ['1024x1536', '2:3'], room: ['1536x1024', '3:2'], item: ['1024x1024', '1:1'], free: ['1024x1024', '1:1'] };
 const FREE_SIZES = { '1024x1024': ['정사각', '1:1'], '1024x1536': ['세로', '2:3'], '1536x1024': ['가로', '3:2'] };
@@ -101,7 +106,7 @@ let S = null;          // 설정
 let $root = null;      // 메인 화면
 let mainPopup = null;
 let sheet = null;      // 열려 있는 시트 { el, popup }
-const st = { sub: null, who: 'char', albumWho: 'all', mealWho: null, seeding: new Set(), seedFailed: new Set(), customModel: false, force: false, together: false, tab: 'home', page: null, date: today(), filter: 'all', cal: false, jobs: new Set(), busy: new Set() };
+const st = { mealType: 'etc', photoKeep: true, genPreset: null, drafting: false, sub: null, who: 'char', albumWho: 'all', mealWho: null, seeding: new Set(), seedFailed: new Set(), customModel: false, force: false, together: false, tab: 'home', page: null, date: today(), filter: 'all', cal: false, jobs: new Set(), busy: new Set() };
 
 /* ───────── 작은 도구 ───────── */
 function pad(n) { return String(n).padStart(2, '0'); }
@@ -298,7 +303,7 @@ function lastReply(h) {
     return all[0] || null;
 }
 function aboutOf(h, x, coll) {
-    if (coll === 'meals') return clip(x.text, 30) || '밥';
+    if (coll === 'meals') return clip(x.text, 30) || TYPES[typeOf(x)][0];
     if (coll === 'outfits') return '오늘 차림';
     return x.name;
 }
@@ -316,7 +321,7 @@ function fileInUse(_h, p) {
     if (!p) return true;
     for (const h of [...Object.values(S.houses), ...(S.archive || []).flatMap(a => [a.char, a.user]).filter(Boolean)]) {   // 아카이브에 넣은 집도 같은 사진을 쓴다
         for (const coll of Object.keys(COLLS)) if ((h[coll] || []).some(x => x.image === p)) return true;
-        if ((h.meals || []).some(m => m.photo === p) || (h.album || []).some(e => e.file === p)) return true;
+        if ((h.meals || []).some(m => m.photo === p || m.ref === p) || (h.album || []).some(e => e.file === p)) return true;
     }
     return false;
 }
@@ -384,12 +389,14 @@ async function toDataUrl(p) {
 }
 
 /* ───────── 모델 호출 (한마디) ───────── */
-async function callModel(sys, prompt, max) {
+/** kind: 'talk' = 캐릭터의 말(한마디·한 줄), 'work' = 판단·작성(이미지 프롬프트·처음 살림·채팅에서 가져오기·기준 얼굴) */
+async function callModel(sys, prompt, max, kind = 'talk') {
     const c = ctx();
     const CM = c.ConnectionManagerRequestService;
-    if (S.profileId && CM) {
+    const profile = kind === 'work' && S.profileWork !== '__same' ? S.profileWork : S.profileId;
+    if (profile && CM) {
         try {
-            const res = await CM.sendRequest(S.profileId, [{ role: 'system', content: sys }, { role: 'user', content: prompt }], max,
+            const res = await CM.sendRequest(profile, [{ role: 'system', content: sys }, { role: 'user', content: prompt }], max,
                 { stream: false, extractData: true, includePreset: true, includeInstruct: true });
             return res?.content ?? '';
         } catch (e) { console.warn('[At Home] 연결 프로필 호출 실패, 지금 연결로 다시 시도', e); }
@@ -420,7 +427,7 @@ async function askRemark(coll, id) {
     const x = h[coll].find(v => v.id === id);
     if (!x) return;
     let event;
-    if (coll === 'meals') event = `${{ both: 'You and {{user}} ate this together today', user: '{{user}} wrote in your shared diary what they ate today, on their own', char: 'This is what you ate today, noted in the diary you share with {{user}}' }[whoMeal(x)]}: ${x.text || '(a photo of a meal, no description)'}`;
+    if (coll === 'meals') event = `${{ both: 'You and {{user}} did this together today', user: '{{user}} wrote in the diary you share what they did today, on their own', char: 'This is what you did today, written in the diary you share with {{user}}' }[whoMeal(x)]} (${TYPES[typeOf(x)][1]}): ${x.text || '(only a photo, no description)'}`;
     else if (coll === 'outfits') event = `Today you are wearing what {{user}} picked out from your wardrobe: ${namesOf(h, x.item_ids).join(', ')}${x.note ? ` (${x.note})` : ''}`;
     else if (coll === 'books') event = `{{user}} gave you something to keep at home: ${x.name}${x.author ? ` by ${x.author}` : ''}${x.note ? ` (${x.note})` : ''}`;
     else event = `{{user}} brought something new into your ${coll === 'wardrobe' ? 'wardrobe' : 'room'}: ${x.name}${x.note ? ` (${x.note})` : ''}${x.spot ? `, placed: ${x.spot}` : ''}`;
@@ -496,7 +503,7 @@ async function seedHouse() {
             `Write name, spot and note in ${lang}, each short. Use the category values exactly as given.`,
             '</request>',
         ].join('\n'));
-        const data = parseJson(await callModel(c.substituteParams(sys), prompt, 700));
+        const data = parseJson(await callModel(c.substituteParams(sys), prompt, 700, 'work'));
         const mk = (x, coll) => ({ id: newId(), created_at: Date.now(), name: clip(x.name, 80), category: COLLS[coll].cats.includes(x.category) ? x.category : '기타', note: clip(x.note, 300), image: null, removed_at: null, reply: null, reply_at: null, seed: true, ...(coll === 'room' ? { spot: clip(x.spot, 60) } : {}) });
         const room = (Array.isArray(data.room) ? data.room : []).filter(x => x?.name).slice(0, 3).map(x => mk(x, 'room'));
         const things = (Array.isArray(data.things) ? data.things : []).filter(x => x?.name).slice(0, 3).map(x => mk(x, 'books'));
@@ -525,7 +532,7 @@ function stateText(h, withMeals = true) {
     if (withMeals && albumText(h, 3)) out.push(albumText(h, 3));
     if (withMeals) {
         const meals = h.meals.filter(m => Date.now() - m.created_at < 3 * 864e5).slice(-3);
-        if (meals.length) out.push('Recent meals in the shared diary: ' + meals.map(m => `${dayOf(m.created_at)} ${{ both: 'together', user: '{{user}}', char: '{{char}}' }[whoMeal(m)]} ate ${m.text || 'a meal'}`).join('; '));
+        if (meals.length) out.push('Recent entries in the shared diary: ' + meals.map(m => `${dayOf(m.created_at)} ${{ both: '{{char}} and {{user}} together', user: '{{user}}', char: '{{char}}' }[whoMeal(m)]} (${TYPES[typeOf(m)][1]}): ${m.text || 'a photo'}`).join('; '));
         const marks = datesOn(h, today());
         if (marks.length) out.push('Today is: ' + marks.map(m => m.label).join(', '));
     }
@@ -563,11 +570,20 @@ function buildJob(h, o) {
     const EXACT = 'Reproduce every attached item exactly as photographed, with the same design, colour and material';
     const ONLY = 'Show only what is listed; do not add other furniture, objects or decorations';
     let kind = o.kind, fixed = [], body = '', task = '', ids = [], caption = '', size = SIZES[kind]?.[0], aspect = SIZES[kind]?.[1];
+    if (o.kind === 'face') kind = 'face';
     let who = st.who, tagNames = kind === 'outfit' ? [name] : [];
     const nai = S.provider === 'nai';
     const natural = S.styleMode === 'natural' && !nai;
     let peopleN = 0, faceRefs = 0;
-    if (kind === 'outfit') {
+    if (kind === 'face') {
+        // 기준 사진이 없을 때: 시트만 읽고 증명사진처럼 한 장. 참고 그림은 보내지 않는다
+        size = '1024x1024'; aspect = '1:1';
+        fixed = [S.fixed.face];
+        body = join([`${name}${look ? ', ' + look : ''}`]);
+        task = `Describe only how {{char}} looks for an ID photo, faithful to the character sheet${look ? ` and to this note: ${look}` : ''}: apparent age, face shape, eyes, brows, nose, lips, skin tone, hair colour and style, any marks or tattoos visible on the face or neck, and what little clothing shows at the collar. Make the good looks clear. No background, no pose, no story.`;
+        caption = `${name} 기준 얼굴`;
+        tagNames = [name, '얼굴'];
+    } else if (kind === 'outfit') {
         const items = h.wardrobe.filter(it => (o.item_ids || []).includes(it.id) && here(it));
         if (!items.length) throw new Error('입힐 옷을 하나 이상 골라 주세요');
         ids = items.map(it => it.id);
@@ -629,6 +645,7 @@ function buildJob(h, o) {
         who = cast === 'none' ? st.who : cast;
         peopleN = people.length; faceRefs = people.filter(p2 => p2.hasFace).length;
         tagNames = people.map(p2 => p2.w.name);
+        if (o.extra) addRef(o.extra, 'photo attached to this diary entry: use it for the place, the food or the things it shows');
         // 어디서: 고른 집의 방을 배경으로
         let setting = '', settingTask = '';
         if (o.place === 'char' || o.place === 'user') {
@@ -643,7 +660,7 @@ function buildJob(h, o) {
         const picked = (o.item_ids || []).map(id => findItem(h, id)?.it).filter(Boolean);
         ids = picked.map(it => it.id);
         picked.forEach(it => addRef(it.image, `"${it.name}"`));
-        const itemPhotos = picked.some(it => it.image) || people.some(p2 => p2.clothes.some(it => it.image));
+        const itemPhotos = !!o.extra || picked.some(it => it.image) || people.some(p2 => p2.clothes.some(it => it.image));
         fixed = [people.length ? `Exactly ${people.length === 2 ? 'two people' : 'one person'} in the picture` : '', refLine(), itemPhotos ? EXACT : ''];
         const things = picked.length ? `Things that appear: ${picked.map(describe).join('; ')}` : '';
         body = join([...people.map(p2 => `${p2.w.name}${p2.look ? ', ' + p2.look : ''}${p2.clothes.length ? `, wearing ${p2.clothes.map(describe).join(', ')}` : ''}`), note, setting, things]);
@@ -657,7 +674,7 @@ function buildJob(h, o) {
         aspect = FREE_SIZES[size][1];
     }
     if (ch?.isUser && task && kind !== 'free') task = task.replaceAll('{{char}}', '{{user}}') + ' The subject and owner of this home is {{user}}: take looks and taste from <user_persona>, not from the character sheet.';
-    let fixedText = join([...fixed, S.fixed.quality, style]);
+    let fixedText = join([...fixed, S.fixed.quality, kind === 'face' && S.styleMode === 'natural' ? 'Photorealistic studio photograph' : style]);
     let tail = '', wrap = '';
     if (natural && peopleN) {                           // 기본 그림체의 인물 그림: 숨긴 문장으로 앞뒤를 감싼다
         fixedText = [TOKENS.a, faceRefs ? TOKENS.b : '', join([...fixed, h.settings.style])].filter(Boolean).join(' ');
@@ -665,13 +682,14 @@ function buildJob(h, o) {
     }
     if (S.styleMode === 'manual' && SLOT.test(S.styleManual) && !nai) wrap = S.styleManual;   // 직접 쓴 틀에 {{묘사}} 자리가 있으면 거기에 끼운다
     if (nai) {                                          // NovelAI: 문장 대신 태그
-        const frame = kind === 'outfit' ? 'solo, full body, standing' : kind === 'room' ? `no humans, scenery, indoors, interior, ${{ wide: 'wide shot', corner: 'from above, high angle', iso: 'isometric, diorama', top: 'from above, top-down', front: 'straight-on, flat composition', window: 'window, backlighting' }[h.settings.roomView] || 'wide shot'}` : kind === 'item' ? 'no humans, still life, simple background, object focus' : peopleN === 2 ? '2people' : peopleN === 1 ? 'solo' : 'no humans';
+        const frame = kind === 'face' ? 'solo, portrait, upper body, looking at viewer, straight-on, white background, simple background, beautiful, attractive face' : kind === 'outfit' ? 'solo, full body, standing' : kind === 'room' ? `no humans, scenery, indoors, interior, ${{ wide: 'wide shot', corner: 'from above, high angle', iso: 'isometric, diorama', top: 'from above, top-down', front: 'straight-on, flat composition', window: 'window, backlighting' }[h.settings.roomView] || 'wide shot'}` : kind === 'item' ? 'no humans, still life, simple background, object focus' : peopleN === 2 ? '2people' : peopleN === 1 ? 'solo' : 'no humans';
         fixedText = [frame, kind === 'room' ? h.settings.roomNote : '', S.naiQuality, S.styleMode === 'manual' ? S.styleManual : '', h.settings.style].filter(Boolean).join(', ');
         if (task) task += ' Write the answer as comma-separated Danbooru-style tags in lowercase English (appearance, clothing, pose, setting, lighting), not sentences; at most 60 tags.';
         body = body.replace(/\. /g, ', ').replace(/\.$/, '');
         const map = { '1024x1536': '832x1216', '1536x1024': '1216x832', '1024x1024': '1024x1024' };
         size = map[size] || '1024x1024';
     }
+    if (kind === 'face') kind = 'free';                  // 앨범에는 자유 그림으로 들어간다(만든 방법은 gen에 남는다)
     return { kind, who, tagNames, tail, wrap, nai, fixed: fixedText, body, task, prompt: clip(o.prompt, 8000) || null, refs: refList.map(r => r[0]), size, aspect, caption, item_ids: ids };
 }
 /** 고정 프롬프트(시점·화질) + 내용(모델이 쓴 것 또는 기본 문장) */
@@ -700,7 +718,7 @@ async function writeBody(h, job) {
         `<fixed_part_already_decided>\n${job.fixed}\n</fixed_part_already_decided>`,
         `<request>\n${job.task}\n</request>`,
     ].filter(Boolean).join('\n');
-    const out = cleanLine(await callModel(c.substituteParams(sys), c.substituteParams(prompt), 500), '', 1500);
+    const out = cleanLine(await callModel(c.substituteParams(sys), c.substituteParams(prompt), 500, 'work'), '', 1500);
     if (!out) throw new Error('모델이 빈 답을 보냈어요');
     return clip(out, 1500);
 }
@@ -792,7 +810,7 @@ function startGenerate(o) {
     if (st.jobs.size >= MAX_JOBS) { toast('info', `한 번에 ${MAX_JOBS}장까지만 뽑아요. 조금 기다려 주세요.`); return false; }
     let job;
     try { job = buildJob(h, o); } catch (e) { toast('warning', e.message); return false; }
-    const entry = { id: newId(), created_at: Date.now(), file: null, kind: job.kind, source: 'generated', who: job.who || st.who, gen: { kind: o.kind, item_ids: o.item_ids || [], cast: o.cast, place: o.place, size: o.size, note: o.note || '', base_id: o.base_id }, prompt: job.prompt || '', caption: job.caption, item_ids: job.item_ids, status: 'pending', error: null, reference: false, favorite: false };
+    const entry = { id: newId(), created_at: Date.now(), file: null, kind: job.kind, source: 'generated', who: job.who || st.who, gen: { kind: o.kind, item_ids: o.item_ids || [], cast: o.cast, place: o.place, size: o.size, note: o.note || '', base_id: o.base_id, extra: o.extra, entry_id: o.entry_id }, prompt: job.prompt || '', caption: job.caption, item_ids: job.item_ids, status: 'pending', error: null, reference: false, favorite: false };
     h.album.push(entry);
     st.jobs.add(entry.id);
     save(); render();
@@ -805,7 +823,9 @@ function startGenerate(o) {
         if (p) {
             entry.file = p; entry.status = 'done';
             if (job.kind === 'item') { const f = findItem(h, job.item_ids[0]); if (f) { const old = f.it.image; f.it.image = p; dropFile(h, old); } }
+            if (o.entry_id) { const m = h.meals.find(x => x.id === o.entry_id); if (m) m.shot = entry.id; }   // 일기의 그 기록에 붙인다
             toast('success', `그림이 나왔어요: ${entry.caption || KINDS[entry.kind]}`);
+            if (o.kind === 'face' && mainPopup?.dlg?.open && !sheet) { save(); render(); curAct = null; sheetStack = []; openSheet(shotSheetHtml(h, entry.id), ['shot', entry.id], { name: 'shot', data: { id: entry.id } }); toast('info', '마음에 들면 "기준 사진으로"를, 아니면 "다시 뽑기"를 눌러 주세요.'); return; }
         } else { h.album = h.album.filter(x => x !== entry); toast('error', '그림을 뽑지 못했어요. ' + err); }   // 실패한 것은 앨범에 남기지 않는다
         save(); render(); refreshSheet();
     })();
@@ -837,7 +857,7 @@ function dayEvents(h, date) {
     const ev = [];
     for (const m of h.meals) if (dayOf(m.created_at) === date) {
         const w = whoMeal(m);
-        ev.push({ type: 'meal', meal: m, t: m.created_at, k: w === 'both' ? '같이 먹음' : `${whoName(w)}의 한 끼`, ko: m.text || '사진으로 남긴 한 끼', en: `${{ both: '{{char}} and {{user}} ate together', user: '{{user}} ate', char: '{{char}} ate' }[w]}: ${m.text || 'a meal'}` });
+        ev.push({ type: 'meal', meal: m, t: m.created_at, k: `${w === 'both' ? '같이' : whoName(w)} · ${TYPES[typeOf(m)][0]}`, ko: m.text || '사진으로 남긴 기록', en: `${{ both: '{{char}} and {{user}} together', user: '{{user}}', char: '{{char}}' }[w]} (${TYPES[typeOf(m)][1]}): ${m.text || 'a photo'}` });
     }
     for (const key of ['char', 'user']) {
         const hh = peekHouse(key);
@@ -890,7 +910,7 @@ function homeHtml(h, ch) {
     const room = h.room.filter(here), ward = h.wardrobe.filter(here), books = h.books.filter(here);
     const lr = lastReply(h);
     const o = todayOutfit(h);
-    const table = h.meals.filter(m => [ch.key, 'both'].includes(whoMeal(m))).sort((a, b) => b.created_at - a.created_at);   // 이 집 주인이 먹은 것
+    const table = h.meals.filter(m => [ch.key, 'both'].includes(whoMeal(m))).sort((a, b) => b.created_at - a.created_at);   // 이 집 주인이 한 일
     const meals = table.filter(m => dayOf(m.created_at) === today());
     const note = h.days.find(d => d.date === today())?.note;
     return `
@@ -919,8 +939,8 @@ function homeHtml(h, ch) {
         <div role="button" tabindex="0" class="ah-w ah-box" data-act="page" data-coll="room"><div class="ah-hd">방 <i>${room.length}</i></div>${thumbs(room)}</div>
         <div role="button" tabindex="0" class="ah-w ah-box" data-act="page" data-coll="wardrobe"><div class="ah-hd">옷장 <i>${ward.length}</i></div>${thumbs(ward)}</div>
         <div role="button" tabindex="0" class="ah-w ah-box" data-act="page" data-coll="books"><div class="ah-hd">물건 <i>${books.length}</i></div>${thumbs(books)}</div>
-        <div role="button" tabindex="0" class="ah-w ah-box" data-act="goMeal"><div class="ah-hd">식탁 <i>${meals.length ? `오늘 ${meals.length}` : ''}</i></div>
-            <div class="ah-names">${table.slice(0, 3).map(m => `<span>${whoMeal(m) === 'both' ? '같이 · ' : ''}${esc(m.text || '사진으로 남긴 한 끼')}</span>`).join('') || '<span><em>오늘 뭐 먹었는지 남겨 보세요</em></span>'}</div></div>
+        <div role="button" tabindex="0" class="ah-w ah-box" data-act="goMeal"><div class="ah-hd">최근 한 일 <i>${meals.length ? `오늘 ${meals.length}` : ''}</i></div>
+            <div class="ah-names">${table.slice(0, 3).map(m => `<span><em>${TYPES[typeOf(m)][0]}${whoMeal(m) === 'both' ? ' · 같이' : ''}</em> ${esc(m.text || '사진')}</span>`).join('') || '<span><em>오늘 뭐 했는지 남겨 보세요</em></span>'}</div></div>
     </div></div>`;
 }
 function pageHtml(h, ch) {
@@ -984,10 +1004,11 @@ function diaryHtml(h, ch) {
         + btn('cal', week ? '달 전체' : '접기', 'ah-pill');
     let list = '', shots = '';
     for (const e of evs) {
-        if (e.type === 'meal' && e.meal.photo) {
+        const shotOf = e.type === 'meal' ? h.album.find(x => x.id === e.meal.shot && x.file) : null;
+        if (e.type === 'meal' && (e.meal.photo || shotOf)) {
             const mm = e.meal;
-            shots += `<div role="button" tabindex="0" class="ah-mealshot" data-act="meal" data-id="${mm.id}"><img loading="lazy" decoding="async" src="${src(mm.photo)}" alt="밥 사진">${mm.text ? `<div class="ah-cap">${esc(mm.text)}</div>` : ''}
-                <div class="ah-meta"><span>${time(mm.created_at)}</span><span class="ah-stamp">${whoMeal(mm) === 'both' ? '같이 먹음' : esc(whoName(whoMeal(mm)))}</span></div>${replyHtml(mm, cname)}</div>`;
+            shots += `<div role="button" tabindex="0" class="ah-mealshot" data-act="meal" data-id="${mm.id}"><img loading="lazy" decoding="async" src="${src(shotOf ? shotOf.file : mm.photo)}" alt="">${mm.text ? `<div class="ah-cap">${esc(mm.text)}</div>` : ''}
+                <div class="ah-meta"><span>${time(mm.created_at)}</span><span class="ah-stamp">${esc(e.k)}</span>${shotOf ? '<span class="ah-stamp">뽑은 그림</span>' : ''}</div>${replyHtml(mm, cname)}</div>`;
             continue;
         }
         const attr = e.type === 'meal' ? `data-act="meal" data-id="${e.meal.id}"` : e.type === 'pic' ? `data-act="shot" data-id="${e.shot}"` : `data-act="item" data-id="${e.id}"`;
@@ -999,15 +1020,18 @@ function diaryHtml(h, ch) {
     ${week ? '' : `<div class="ah-daytitle">${dateLabel(d)}${isToday ? '<small>오늘</small>' : ''}</div>`}
     ${datesOn(h, d).map(x => `<div role="button" tabindex="0" class="ah-anniv" data-act="delDate" data-id="${x.id}" title="눌러서 지우기">${esc(x.label)}</div>`).join('')}
     ${isToday ? `<div class="ah-compose">
-        <div class="ah-crow"><span class="ah-k">누가 먹었어?</span><div class="ah-who ah-whoc">${['char', 'user', 'both'].map(k => btn('mealWho', esc(whoName(k)), `ah-whob ${mw === k ? 'ah-sel' : ''}`, `data-val="${k}"`)).join('')}</div></div>
-        <textarea id="ah_meal" rows="1" placeholder="${mw === 'both' ? '둘이 뭐 먹었어?' : esc(whoName(mw)) + ', 오늘 뭐 먹었어?'}" aria-label="한 끼 내용"></textarea>
-        <div class="ah-bar">${formPhoto ? `<span class="ah-thumb"><img src="data:image/jpeg;base64,${formPhoto}" alt="붙인 사진">${btn('mealPhoto', '×', 'ah-thumbx', 'title="사진 빼기"')}</span>` : btn('mealPhoto', `${icon('fa-camera')} 사진 붙이기`, 'ah-link')}${btn('mealGo', '남기기', 'ah-go')}</div></div>` : ''}
+        <div class="ah-crow"><span class="ah-k">누가?</span><div class="ah-who ah-whoc">${['char', 'user', 'both'].map(k => btn('mealWho', esc(whoName(k)), `ah-whob ${mw === k ? 'ah-sel' : ''}`, `data-val="${k}"`)).join('')}</div></div>
+        <div class="ah-crow"><span class="ah-k">무엇을?</span><div class="ah-tchips">${Object.entries(TYPES).map(([k, v]) => btn('mealType', v[0], `ah-link ${st.mealType === k ? 'ah-sel' : ''}`, `data-val="${k}"`)).join('')}</div></div>
+        <textarea id="ah_meal" rows="2" placeholder="${mw === 'both' ? '둘이 오늘 뭐 했어?' : esc(whoName(mw)) + ', 오늘 뭐 했어?'}" aria-label="오늘 한 일"></textarea>
+        ${formPhoto ? `<div class="ah-crow ah-photorow"><span class="ah-thumb"><img src="data:image/jpeg;base64,${formPhoto}" alt="붙인 사진">${btn('mealPhoto', '×', 'ah-thumbx', 'title="사진 빼기"')}</span>
+            <div class="ah-tchips">${btn('photoKeep', '기록에 사진도 남기기', `ah-link ${st.photoKeep ? 'ah-sel' : ''}`, 'data-val="1"')}${btn('photoKeep', '그림 뽑을 때 참고로만', `ah-link ${st.photoKeep ? '' : 'ah-sel'}`, 'data-val="0"')}</div></div>` : ''}
+        <div class="ah-bar">${formPhoto ? '' : btn('mealPhoto', `${icon('fa-camera')} 사진 붙이기`, 'ah-link')}${btn('fromChat', st.drafting ? '읽는 중…' : `${icon('fa-comments')} 채팅에서 가져오기`, 'ah-link')}${btn('mealGo', '남기기', 'ah-go')}</div></div>` : ''}
     <div class="ah-wgrid">
         <div role="button" tabindex="0" class="ah-trow ah-span2" data-act="memo"><span class="ah-k">오늘의 한 줄</span><span class="ah-v ${rec.note ? '' : 'ah-none'}">${rec.note ? `<span class="ah-mine">${esc(rec.note)}</span>` : isToday ? '오늘 한 줄 남기기' : '이 날 한 줄 남기기'}
             ${st.busy.has('day:' + d) ? `<div class="ah-reply ah-dim">${esc(cname)}의 한 줄을 기다리는 중…</div>` : rec.char ? `<div class="ah-reply"><b>${esc(cname)}</b>${esc(rec.char)}</div>` : ''}</span></div>
         ${['char', 'user'].map(key => { const { o, names } = fits[key]; return o || isToday ? `<div ${isToday ? `role="button" tabindex="0" data-act="outfit" data-who="${key}"` : ''} class="ah-trow"><span class="ah-k">${esc(whoName(key))}의 차림</span><span class="ah-v ${names.length ? '' : 'ah-none'}">${names.length ? esc(names.join(', ')) + (o.note ? ' · ' + esc(o.note) : '') : '오늘 입을 옷 고르기'}${o && key === 'char' ? replyHtml(o, cname) : ''}</span></div>` : ''; }).join('')}
     </div>
-    ${!evs.length && !rec.note && !fits.char.o && !fits.user.o ? `<div class="ah-empty ah-short">${isToday ? '아직 아무것도 없어요. 남기고 싶은 날에만.' : '아무 기록 없는 날.'}</div>` : ''}
+    ${!evs.length && !rec.note && !fits.char.o && !fits.user.o ? `<div class="ah-empty ah-short">${isToday ? '아직 아무것도 없어요. 남기고 싶은 날에만 남겨요.' : '아무 기록 없는 날.'}</div>` : ''}
     ${shots}${list ? `<div class="ah-listcard">${list}</div>` : ''}
     ${btn('addDate', '이 날을 기념일로 정하기', 'ah-textlink')}`;
 }
@@ -1058,6 +1082,11 @@ function setHtml(h, ch) {
     const whoSwitch = `<div class="ah-who">${btn('who', esc(curChar().name), `ah-whob ${st.who === 'char' ? 'ah-sel' : ''}`, 'data-who="char"')}${btn('who', esc(whoName('user')), `ah-whob ${st.who === 'user' ? 'ah-sel' : ''}`, 'data-who="user"')}</div>`;
     return `<div class="ah-sub"><b>설정</b></div>
     ${whoSwitch}
+    <div class="ah-setcard"><h4>AI 모델</h4>
+        <label>캐릭터의 말 · 한마디, 일기의 한 줄<select class="ah-in" data-scope="s" data-key="profileId"><option value="">지금 연결된 모델</option>${profiles.map(p2 => `<option value="${esc(p2.id)}" ${p2.id === S.profileId ? 'selected' : ''}>${esc(p2.name)}</option>`).join('')}</select></label>
+        <label>판단 · 작성 · 이미지 프롬프트, 처음 살림, 채팅에서 가져오기<select class="ah-in" data-scope="s" data-key="profileWork"><option value="__same" ${S.profileWork === '__same' ? 'selected' : ''}>위와 같은 모델</option><option value="" ${S.profileWork === '' ? 'selected' : ''}>지금 연결된 모델</option>${profiles.map(p2 => `<option value="${esc(p2.id)}" ${p2.id === S.profileWork ? 'selected' : ''}>${esc(p2.name)}</option>`).join('')}</select></label>
+        <div class="ah-dim">목록에는 실리태번의 연결 프로필이 나와요. 캐릭터의 말은 롤플에 쓰는 모델이 어울리고, 판단·작성은 빠르고 싼 모델로도 돼요. 그림을 그리는 곳은 아래 "그림 API"에서 따로 고릅니다.</div>
+    </div>
     <div class="ah-setcard"><h4>그림 API</h4>
         ${chips('s', 'provider', [['openai', 'OpenAI'], ['gemini', 'Gemini'], ['nai', 'NovelAI'], ['compat', 'OpenAI 호환 주소'], ['st', '실리태번 이미지 확장']], prov)}
         ${prov === 'nai' ? `<div class="ah-dim">실리태번의 API 연결(NovelAI)에 넣어 둔 키를 그대로 써요. 여기에 키를 따로 넣지 않아요. 참고 사진은 보내지 못해서 글(태그)로만 그리고, 묘사도 태그로 써요.</div>
@@ -1091,6 +1120,7 @@ function setHtml(h, ch) {
         <label>고정: 화질 · 공통${ta('fx', 'quality', S.fixed.quality, '', 3)}</label>
         <label>고정: 입은 모습의 시점${ta('fx', 'outfit', S.fixed.outfit, '', 3)}</label>
         <label>고정: 물건 그림의 시점${ta('fx', 'item', S.fixed.item, '', 3)}</label>
+        <label>고정: 시트 기반 기준 얼굴 (증명사진)${ta('fx', 'face', S.fixed.face, '', 4)}</label>
         <div class="ah-row">${btn('fixedReset', '고정 프롬프트를 기본값으로', 'ah-pill ah-soft')}</div>
     </div>
     <div class="ah-setcard" id="ah_sec_room"><h4>방 구도 · ${esc(ch.name)}</h4>
@@ -1114,7 +1144,6 @@ function setHtml(h, ch) {
         <span class="ah-lbl2">한마디 언어</span>${chips('s', 'remarkLang', [['ko', '한국어'], ['en', 'English']], S.remarkLang)}
         <span class="ah-lbl2">롤플에 집 상태 알려주기</span>${onoff('inject', '켜기', '끄기')}
         ${S.inject ? `<label>넣는 깊이 (0 = 맨 아래)${inp('s', 'injectDepth', S.injectDepth, '4', 'number')}</label>` : ''}
-        <label>한마디·이미지 프롬프트에 쓸 모델<select class="ah-in" data-scope="s" data-key="profileId"><option value="">지금 연결된 모델</option>${profiles.map(p2 => `<option value="${esc(p2.id)}" ${p2.id === S.profileId ? 'selected' : ''}>${esc(p2.name)}</option>`).join('')}</select></label>
     </div>
     <div class="ah-setcard"><h4>저장</h4>
         <span class="ah-lbl2">뽑은 그림 저장 형식</span>${chips('s', 'saveFormat', [['webp', 'WebP로 작게 (권장)'], ['orig', '원본 그대로']], S.saveFormat)}
@@ -1166,7 +1195,7 @@ function applyTheme() {
 }
 
 /* ───────── 시트 ───────── */
-const OPENERS = new Set(['remarkView', 'saveOpen', 'regen', 'add', 'refSheet', 'memoToday', 'addItem', 'addMeal', 'addDate', 'outfit', 'item', 'shot', 'gen', 'editItem', 'meal', 'memo']);
+const OPENERS = new Set(['genEntry', 'shopAdd', 'remarkView', 'saveOpen', 'regen', 'add', 'refSheet', 'memoToday', 'addItem', 'addMeal', 'addDate', 'outfit', 'item', 'shot', 'gen', 'editItem', 'meal', 'memo']);
 let sheetStack = [];   // 지나온 시트들(다시 열 때 쓸 동작)
 let curAct = null;     // 지금 시트를 열고 있는 동작
 let goingBack = false;
@@ -1232,7 +1261,7 @@ function addSheetHtml() {
         ${q('addItem', '옷', '옷장에 넣기', 'data-coll="wardrobe"')}
         ${q('addItem', '가구', '방에 들이기', 'data-coll="room"')}
         ${q('addItem', '물건', '책, 잡화, 소지품', 'data-coll="books"')}
-        ${q('goMeal', '한 끼', '오늘 먹은 것 남기기')}
+        ${q('goMeal', '오늘 한 일', '먹은 것, 데이트, 쇼핑 등')}
         ${q('gen', '그림 뽑기', '캐릭터, 나, 또는 둘이 같이', 'data-kind="free"', 'ah-qwide')}
         ${q('upload', '사진 올리기', '앨범에 그냥 사진')}
         ${q('addDate', '기념일', '달력에 표시만')}</div>
@@ -1240,8 +1269,8 @@ function addSheetHtml() {
 }
 function refSheetHtml() {
     const row = key => { const n = faces(null, key).length; return `<div class="ah-setcard"><h4>${esc(whoName(key))}</h4><div class="ah-dim">${n ? `지금 ${n}장 (최대 4장까지 씀)` : '아직 없어요'}</div>
-        <div class="ah-row ah-wrap">${btn('refUpload', `${icon('fa-upload')} 사진 올리기`, 'ah-pill ah-dark', `data-who="${key}"`)}${btn('avatarRef', `${icon('fa-user')} 아바타 쓰기`, 'ah-pill ah-soft', `data-who="${key}"`)}</div></div>`; };
-    return `<h3>기준 사진</h3><div class="ah-dim">얼굴이 잘 보이는 사진을 넣어 두면, 그림을 뽑을 때 같이 보내서 그 얼굴에 맞춰 그려요. 둘이 같이 뽑으려면 양쪽 다 넣어 주세요.</div>${row('char')}${row('user')}`;
+        <div class="ah-row ah-wrap">${btn('refUpload', `${icon('fa-upload')} 사진 올리기`, 'ah-pill ah-dark', `data-who="${key}"`)}${btn('avatarRef', `${icon('fa-user')} 아바타 쓰기`, 'ah-pill ah-soft', `data-who="${key}"`)}${btn('faceGen', `${icon('fa-wand-magic-sparkles')} 시트 기반으로 만들기`, 'ah-pill ah-soft', `data-who="${key}"`)}</div></div>`; };
+    return `<h3>기준 사진</h3><div class="ah-dim">얼굴이 잘 보이는 사진을 넣어 두면, 그림을 뽑을 때 같이 보내서 그 얼굴에 맞춰 그려요. 둘이 같이 뽑으려면 양쪽 다 넣어 주세요. 사진이 없으면 "시트 기반으로 만들기"로 캐릭터 시트(페르소나 시트)에서 증명사진처럼 한 장 뽑을 수 있어요.</div>${row('char')}${row('user')}`;
 }
 function itemFormHtml(coll, it = null) {
     const def = COLLS[coll];
@@ -1313,9 +1342,10 @@ function genFormHtml(h, kind, id) {
     } else if (kind === 'edit') {
         body = `<label>무엇을 바꿀까요<textarea class="ah-in" name="note" rows="2" placeholder="나머지는 그대로 두고 바꿀 것만"></textarea></label>`;
     } else {
-        body = `<label>어떤 그림<textarea class="ah-in" name="note" rows="3" placeholder="그리고 싶은 장면"></textarea></label>
+        const pre = st.genPreset;
+        body = `${pre ? `<div class="ah-dim">일기에 남긴 내용으로 그려요.${pre.extra ? (refsOk() ? ' 붙인 사진을 참고로 같이 보내요.' : ' 이 API로는 붙인 사진을 보내지 못해요.') : ''} 뽑은 그림은 그 기록에 붙어요.</div>` : ''}<label>어떤 그림<textarea class="ah-in" name="note" rows="3" placeholder="그리고 싶은 장면">${esc(pre?.note)}</textarea></label>
             <span class="ah-lbl">모양</span>${chipsHtml('size', Object.entries(FREE_SIZES).map(([k, v]) => [k, v[0]]), '1024x1024')}
-            <span class="ah-lbl">누가 나오나</span>${chipsHtml('cast', [['char', whoName('char')], ['user', whoName('user')], ['both', '둘 다'], ['none', '사람 없이']], st.who)}
+            <span class="ah-lbl">누가 나오나</span>${chipsHtml('cast', [['char', whoName('char')], ['user', whoName('user')], ['both', '둘 다'], ['none', '사람 없이']], st.genPreset?.cast || st.who)}
             <div class="ah-dim">기준 사진: ${esc(whoName('char'))} ${faces(null, 'char').length}장 · ${esc(whoName('user'))} ${faces(null, 'user').length}장. 없는 쪽은 글 묘사로만 그려요. 오늘 차림을 골라 뒀으면 그 옷을 입혀요.</div>
             <span class="ah-lbl">어디서</span>${chipsHtml('place', [['', '적은 대로'], ['char', `${whoName('char')}의 집`], ['user', `${whoName('user')}의 집`]], '')}
             ${allHere(h).length ? `<span class="ah-lbl">그림에 넣을 것 (사진이 있으면 참고로 보냄)</span>${chipsHtml('items', allHere(h).map(it => [it.id, it.name + (it.image ? ' ●' : '')]), [], true)}` : ''}`;
@@ -1332,6 +1362,7 @@ function regenOptions(e) {
     const o = { ...g, fresh: true };
     delete o.base_id;                                   // 고쳐 뽑은 그림도 다시 뽑을 때는 바탕 그림을 쓰지 않는다
     if (o.kind === 'free' && !o.note) o.note = e.caption || 'the same scene';
+    delete o.entry_id;
     return o;
 }
 function regenFormHtml(h, e) {
@@ -1363,7 +1394,7 @@ function shotSheetHtml(h, id) {
         </div>
         ${e.prompt ? `<details class="ah-past"><summary>보낸 프롬프트</summary><div class="ah-dim">${esc(e.prompt)}</div></details>` : ''}`;
 }
-function filesOf(houses) { return houses.filter(Boolean).flatMap(h => [...(h.album || []).map(e => e.file), ...(h.meals || []).map(m => m.photo), ...Object.keys(COLLS).flatMap(c => (h[c] || []).map(x => x.image))]).filter(Boolean); }
+function filesOf(houses) { return houses.filter(Boolean).flatMap(h => [...(h.album || []).map(e => e.file), ...(h.meals || []).flatMap(m => [m.photo, m.ref]), ...Object.keys(COLLS).flatMap(c => (h[c] || []).map(x => x.image))]).filter(Boolean); }
 function dlName(e) {
     const ext = (/\.(\w+)$/.exec(e.file || '') || [0, 'png'])[1];
     return `athome-${(e.caption || KINDS[e.kind] || 'photo').replace(/[^0-9A-Za-z가-힣]+/g, '_').slice(0, 30)}-${dayOf(e.created_at)}.${ext}`;
@@ -1403,22 +1434,57 @@ async function act(name, el, fromSheet = false) {
         case 'add': openSheet(addSheetHtml()); return;
         case 'goMeal': closeSheet(); st.tab = 'diary'; st.page = null; st.date = today(); render(); setTimeout(() => $root.find('#ah_meal').trigger('focus'), 60); return;
         case 'mealPhoto': { if (formPhoto) formPhoto = null; else formPhoto = await pickPhoto(); keepMeal(); return; }
+        case 'mealType': st.mealType = d.val; keepMeal(); return;
+        case 'photoKeep': st.photoKeep = d.val === '1'; keepMeal(); return;
         case 'mealGo': {
             const ta = $root.find('#ah_meal')[0]; const text = clip(ta?.value, 500);
-            if (!text && !formPhoto) return toast('warning', '무엇을 먹었는지 적거나 사진을 붙여 주세요');
+            if (!text && !formPhoto) return toast('warning', '무엇을 했는지 적거나 사진을 붙여 주세요');
             const mwho = st.mealWho || st.who;
-            const m = { id: newId(), created_at: Date.now(), text, photo: null, who: mwho, together: mwho === 'both', reply: null, reply_at: null };
-            try { if (formPhoto) m.photo = await uploadB64(formPhoto, 'jpg', m.id); } catch (e) { toast('error', e.message); }
-            formPhoto = null; if (ta) ta.value = '';
+            const m = { id: newId(), created_at: Date.now(), text, type: st.mealType, photo: null, ref: null, shot: null, who: mwho, together: mwho === 'both', reply: null, reply_at: null };
+            try { if (formPhoto) { const p2 = await uploadB64(formPhoto, 'jpg', m.id); if (st.photoKeep) m.photo = p2; else m.ref = p2; } } catch (e) { toast('error', e.message); }
+            formPhoto = null; st.photoKeep = true; st.mealType = 'etc'; if (ta) ta.value = '';
             h.meals.push(m); save(); render(); askRemark('meals', m.id); return;
+        }
+        case 'fromChat': {
+            if (st.drafting) return;
+            const c = ctx();
+            const recent = (c.chat || []).filter(x => !x.is_system && x.mes).slice(-12).map(x => `${x.is_user ? '{{user}}' : '{{char}}'}: ${clip(String(x.mes).replace(/<[^>]+>/g, ' '), 700)}`).join('\n');
+            if (!recent) return toast('info', '아직 채팅 내용이 없어요.');
+            st.drafting = true; keepMeal();
+            try {
+                const sys = 'You turn a roleplay chat into one short diary entry about what the two of them did. Output one JSON object and nothing else.';
+                const prompt = c.substituteParams([`<recent_chat>\n${recent}\n</recent_chat>`, '<request>',
+                    'Summarise what {{char}} and {{user}} actually did in this stretch of the story, as a diary entry of one or two plain sentences. Only things that happened; no feelings that were not shown, no inventions.',
+                    'JSON shape: {"text": "", "who": "char|user|both", "type": "meal|date|shop|out|home|etc"}. "who" is who did it; "type" is the closest kind.',
+                    `Write "text" in ${S.remarkLang === 'en' ? 'English' : 'Korean'}. Use the names {{char}} and {{user}} literally if needed.`, '</request>'].join('\n'));
+                const data = parseJson(await callModel(sys, prompt, 400, 'work'));
+                const text = clip(c.substituteParams(String(data.text || '')), 500);
+                if (!text) throw new Error('empty');
+                if (['char', 'user', 'both'].includes(data.who)) st.mealWho = data.who;
+                if (data.type in TYPES) st.mealType = data.type;
+                st.drafting = false; $root.find('#ah_meal').val(''); st.force = true; render(); st.force = false; $root.find('#ah_meal').val(text).trigger('focus');
+            } catch (e) { console.warn('[At Home] 채팅에서 가져오기 실패', e); st.drafting = false; keepMeal(); toast('warning', '채팅에서 가져오지 못했어요. 모델 연결을 확인해 주세요.'); }
+            return;
         }
         case 'meal': {
             const m = h.meals.find(x => x.id === d.id);
-            if (m) openSheet(`<h3>${esc(m.text || '사진으로 남긴 한 끼')}</h3>${m.photo ? `<img class="ah-full" src="${src(m.photo)}" alt="">` : ''}${replyHtml(m, charWho().name)}
-                <span class="ah-lbl">누가 먹었나</span><div class="ah-chips">${['char', 'user', 'both'].map(k => btn('setMealWho', esc(whoName(k)), `ah-chip ${whoMeal(m) === k ? 'ah-sel' : ''}`, `data-id="${m.id}" data-val="${k}"`)).join('')}</div>
-                <div class="ah-opt ah-warn" role="button" tabindex="0" data-act="delMeal" data-id="${m.id}">잘못 남겼어요 · 지우기</div>`);
+            if (!m) return;
+            const pic = h.album.find(x => x.id === m.shot && x.file);
+            openSheet(`<h3>${esc(m.text || '사진으로 남긴 기록')}</h3>
+                ${pic ? `<img class="ah-full" src="${src(pic.file)}" alt="" role="button" data-act="shot" data-id="${pic.id}">` : ''}${m.photo ? `<img class="ah-full" src="${src(m.photo)}" alt="">` : ''}
+                ${m.ref ? `<div class="ah-crow"><span class="ah-thumb"><img src="${src(m.ref)}" alt=""></span><span class="ah-dim">그림 뽑을 때 참고로만 쓰는 사진</span></div>` : ''}
+                ${replyHtml(m, charWho().name)}
+                <span class="ah-lbl">누가</span><div class="ah-chips">${['char', 'user', 'both'].map(k => btn('setMealWho', esc(whoName(k)), `ah-chip ${whoMeal(m) === k ? 'ah-sel' : ''}`, `data-id="${m.id}" data-val="${k}"`)).join('')}</div>
+                <span class="ah-lbl">무엇을</span><div class="ah-chips">${Object.entries(TYPES).map(([k, v]) => btn('setMealType', v[0], `ah-chip ${typeOf(m) === k ? 'ah-sel' : ''}`, `data-id="${m.id}" data-val="${k}"`)).join('')}</div>
+                ${btn('genEntry', `${icon('fa-wand-magic-sparkles')} 이 내용으로 사진 만들기`, 'ah-yes ah-wide', `data-id="${m.id}"`)}
+                ${typeOf(m) === 'shop' ? btn('shopAdd', `${icon('fa-bag-shopping')} 산 것을 집에 넣기`, 'ah-no ah-wide', `data-id="${m.id}"`) : ''}
+                <div class="ah-opt ah-warn" role="button" tabindex="0" data-act="delMeal" data-id="${m.id}">잘못 남겼어요 · 지우기</div>`, ['meal', m.id]);
             return;
         }
+        case 'setMealType': { const m = h.meals.find(x => x.id === d.id); if (m) { m.type = d.val; save(); closeSheet(); } break; }
+        case 'shopAdd': openSheet(`<h3>산 것을 집에 넣기</h3><div class="ah-dim">지금 보고 있는 집(${esc(subj().name)}의 집)에 들어가요. 어디에 넣을지 골라 주세요.</div><div class="ah-qa">
+            <div role="button" tabindex="0" class="ah-qa-b" data-act="addItem" data-coll="wardrobe"><b>옷</b><span>옷장에 넣기</span></div><div role="button" tabindex="0" class="ah-qa-b" data-act="addItem" data-coll="room"><b>가구</b><span>방에 들이기</span></div>
+            <div role="button" tabindex="0" class="ah-qa-b ah-qwide" data-act="addItem" data-coll="books"><b>물건</b><span>책, 잡화, 소지품</span></div></div>`); return;
         case 'memoToday': st.date = today(); // 그대로 메모 시트를 연다
         // falls through
         case 'memo': { const rec = h.days.find(x => x.date === st.date) || {}; openSheet(`<h3>${dateLabel(st.date)} 메모</h3>${rec.char ? `<div class="ah-reply"><b>${esc(ch.name)}</b>${esc(rec.char)}</div>` : ''}<textarea class="ah-in" name="memo" rows="3" placeholder="그날 한 줄">${esc(rec.note)}</textarea><div class="ah-rowbtn">${ch.isUser ? '' : btn('dayLine', `${esc(ch.name)}의 한 줄 ${rec.char ? '다시 ' : ''}받기`, 'ah-no')}${btn('saveMemo', '저장', 'ah-yes')}</div>`); return; }
@@ -1519,7 +1585,16 @@ async function act(name, el, fromSheet = false) {
         case 'outfit': openSheet(outfitFormHtml(h)); return;
         case 'item': openSheet(itemSheetHtml(h, d.id), ['item', d.id]); return;
         case 'shot': if (d.id) openSheet(shotSheetHtml(h, d.id), ['shot', d.id]); return;
-        case 'gen': openSheet(genFormHtml(h, d.kind, d.id)); return;
+        case 'gen': st.genPreset = null; openSheet(genFormHtml(h, d.kind, d.id)); return;
+        case 'genEntry': { const m = h.meals.find(x => x.id === d.id); if (!m) return; st.genPreset = { id: m.id, note: m.text, cast: whoMeal(m), extra: m.photo || m.ref || null }; openSheet(genFormHtml(h, 'free')); return; }
+        case 'faceGen': {
+            const w = d.who === 'user' ? 'user' : 'char';
+            const back = st.who; st.who = w;
+            const ok = startGenerate({ kind: 'face' });
+            st.who = back;
+            if (ok) { closeSheet(); st.tab = 'album'; st.page = null; st.filter = 'all'; st.albumWho = 'all'; render(); toast('info', '시트를 읽고 증명사진처럼 뽑는 중이에요. 다 되면 창이 열려요.'); }
+            return;
+        }
         case 'editItem': { const f = findItem(h, d.id); if (f) openSheet(itemFormHtml(f.coll, f.it)); return; }
         case 'formPhoto': {
             const b64 = await pickPhoto();
@@ -1575,8 +1650,8 @@ async function act(name, el, fromSheet = false) {
         }
         case 'delMeal': {
             const m = h.meals.find(x => x.id === d.id); if (!m) return;
-            if (!await confirmAsk('이 밥 기록을 지울까요?')) return;
-            h.meals = h.meals.filter(x => x !== m); dropFile(h, m.photo); save(); closeSheet(); break;
+            if (!await confirmAsk('이 기록을 지울까요?')) return;
+            h.meals = h.meals.filter(x => x !== m); dropFile(h, m.photo); dropFile(h, m.ref); save(); closeSheet(); break;
         }
         case 'saveOutfit': {
             const ids = chipVals('items');
@@ -1649,7 +1724,7 @@ function genOptions(kind, id, dry) {
     if (kind === 'outfit') o.item_ids = chipVals('items');
     if (kind === 'item') o.item_ids = [id];
     if (kind === 'edit') { o.base_id = id; if (dry && !o.note) o.note = '…'; }
-    if (kind === 'free') { o.size = chipVals('size')[0]; o.cast = chipVals('cast')[0] || 'none'; o.place = chipVals('place')[0] || ''; o.item_ids = chipVals('items'); }
+    if (kind === 'free') { o.size = chipVals('size')[0]; o.cast = chipVals('cast')[0] || 'none'; o.place = chipVals('place')[0] || ''; o.item_ids = chipVals('items'); if (st.genPreset) { o.extra = st.genPreset.extra || undefined; o.entry_id = st.genPreset.id; } }
     return o;
 }
 function wire(el) {
