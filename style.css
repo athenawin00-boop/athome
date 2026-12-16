@@ -257,3 +257,4 @@ body[data-ah-theme="dark"] .ah-root, body[data-ah-theme="dark"] .popup:has(.ah-r
 .ah-root .ah-week .ah-d { width: 100%; max-width: 36px; }
 @media (max-width: 340px) { .ah-root .ah-nav7 { width: 18px; } .ah-root .ah-dhead { padding-right: 44px; gap: 6px; } .ah-root .ah-tx b { font-size: 14px; } }
 #athome_settings .ah-refresh { align-self: flex-start; }
+.ah-root .ah-backrow { align-self: flex-start; display: inline-flex; align-items: center; background: var(--surface); border-radius: 999px !important; padding: 8px 14px 8px 12px; min-height: 36px; font-size: 13px; font-weight: 500; margin: -6px 0 12px; }
