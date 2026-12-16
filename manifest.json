@@ -1,0 +1,14 @@
+{
+    "display_name": "At Home",
+    "loading_order": 100,
+    "requires": [],
+    "optional": [
+        "connection-manager"
+    ],
+    "js": "index.js",
+    "css": "style.css",
+    "author": "athenawin00-boop",
+    "version": "0.2.0",
+    "homePage": "https://github.com/athenawin00-boop/athome",
+    "auto_update": false
+}
