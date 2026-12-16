@@ -281,3 +281,12 @@ body[data-ah-theme="dark"] .ah-root, body[data-ah-theme="dark"] .popup:has(.ah-r
 .ah-root .ah-refs { display: flex; gap: 8px; margin-top: 8px; min-height: 24px; align-items: center; font-size: 13px; }
 .ah-root .ah-refs img { width: 64px; height: 64px; object-fit: cover; object-position: top; border-radius: var(--r-chip) !important; }
 .ah-root a.ah-btn { text-decoration: none !important; color: var(--ink) !important; }
+/* 주인 스위치(캐릭터 / 나) */
+.ah-root .ah-who { display: inline-flex; gap: 2px; padding: 4px; background: var(--surface); border-radius: 999px !important; max-width: 100%; align-self: flex-start; margin-bottom: 4px; }
+.ah-root .ah-whob { padding: 7px 13px; min-height: 32px; min-width: 38px; border-radius: 999px !important; font-size: 13px; font-weight: 500; color: var(--ink2); max-width: 150px; overflow: hidden; text-overflow: ellipsis; display: inline-block; line-height: 18px; }
+.ah-root .ah-whob.ah-sel { background: var(--ink); color: var(--onink); font-weight: 700; }
+.ah-root .ah-who.ah-onhero2 { position: absolute; top: 14px; left: 14px; max-width: calc(100% - 130px); box-shadow: var(--ah-shadow); z-index: 2; }
+/* 아카이브 줄 */
+.ah-root .ah-arow { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 4px; }
+/* 채팅 입력창의 바로가기 버튼: 크기·정렬·흐림은 실리태번(#rightSendForm>div)과 테마가 정한 것을 그대로 따른다 */
+#rightSendForm > #athome_quick { order: 1; font-size: inherit; }
