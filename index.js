@@ -2,7 +2,7 @@
  * 게임이 아니다: 게이지·레벨·알림·재촉이 없다. 그림은 "뽑기"를 누를 때만 만든다. */
 
 const MODULE = 'at_home';
-const VERSION = '0.14.0';
+const VERSION = '0.14.1';
 const PROMPT_KEY = 'at_home_state';
 const MAX_JOBS = 2;
 const ctx = () => SillyTavern.getContext();
@@ -60,9 +60,22 @@ const FIXED_DEFAULTS = {
     quality: 'High quality and finely detailed, with coherent lighting and a clean composition. No text, no captions, no watermark, no interface elements.',
     outfit: 'Full-body portrait of a single person, the whole figure from head to shoes inside the frame, eye-level camera, vertical composition.',
     item: 'A single object centered on a plain neutral background, product-shot framing, soft even light.',
-    candid: 'Candid snapshot caught mid-moment, as if a friend took it without warning: nobody looks at the camera or poses for it, unless the scene asked for says so. Each person is absorbed in what they are doing or in the other person; heads turned naturally in three-quarter or profile view, relaxed unposed bodies, natural off-centre framing. The reference photos show identity only: do not copy their pose, head angle, gaze, expression, framing, background or lighting.',
+    candid: 'Candid snapshot caught mid-moment, as if a friend took it on a phone without warning: natural and unposed, never a stiff studio pose. It is a real snapshot, so it varies from shot to shot: people may glance or smile at the camera, look at each other, or be busy with what they are doing, and the angle, distance and framing change like real phone photos. Follow the direction given for this shot. The reference photos show identity only: do not copy their pose, head angle, gaze, expression, framing, background or lighting.',
     face: 'ID-photo framing of one person: head and shoulders, facing the camera straight on, calm composed expression, plain pure white background, soft flattering beauty lighting, sharp focus on the face. Breathtaking, impossibly perfect beauty, far beyond any real person: the single most gorgeous face imaginable for this character, the level of a legendary idol visual, a world-famous leading actor or a supermodel at their peak, pushed further toward fantasy. Small sculpted face, flawless symmetry, sharp clean jawline, high straight nose bridge, large clear deep-set captivating eyes with long lashes, well-shaped brows, full well-defined lips, porcelain-smooth glowing skin, lustrous perfectly styled hair. If the character is a man, make him devastatingly handsome; if a woman, stunningly beautiful; otherwise strikingly, ethereally beautiful. Heavily polished like a luxury beauty campaign or a flawless high-end character render. Beauty takes priority over realism: when in doubt, make the face prettier, more refined and more idealized. Never an average, plain, rough or everyday-looking face; no blemishes, pores, eye bags, wrinkles, sagging, dull skin or tired look unless the character sheet says so.',
 };
+const OLD_CANDIDS = ['Candid snapshot caught mid-moment, as if a friend took it without warning: nobody looks at the camera or poses for it, unless the scene asked for says so. Each person is absorbed in what they are doing or in the other person; heads turned naturally in three-quarter or profile view, relaxed unposed bodies, natural off-centre framing. The reference photos show identity only: do not copy their pose, head angle, gaze, expression, framing, background or lighting.'];   // v0.14.0까지의 기본값(늘 카메라를 안 봄)
+// 스냅은 장마다 다르다: 뽑을 때마다 시선과 구도를 하나씩 골라 준다(안 그러면 늘 같은 쪽만 본다)
+const SHOT_GAZE = {
+    1: [['looking straight into the camera, caught with a small unguarded smile', 'looking at viewer, light smile'], ['glancing up at the camera as if just called by name', 'looking at viewer, looking up'], ['looking at the camera over the shoulder', 'looking at viewer, looking back'],
+        ['eyes on what the hands are doing', 'looking down'], ['looking off to one side at something out of frame', 'looking to the side'], ['laughing, eyes half closed, head tipped', 'laughing, half-closed eyes'], ['looking out of a window or into the distance, lost in thought', 'looking afar'], ['looking at the camera with a mock-annoyed, teasing face', 'looking at viewer, smirk']],
+    2: [['both looking at the camera together, heads close', 'looking at viewer'], ['one looks at the camera while the other looks at them', 'looking at viewer, looking at another'], ['looking at each other, mid-conversation', 'looking at another, eye contact'],
+        ['both busy with the same thing, eyes on it', 'looking down'], ['one laughing at the camera, the other looking away', 'looking at viewer, laughing, looking away'], ['one glancing at the camera, the other absorbed in what they are doing', 'looking at viewer, looking down']],
+};
+const SHOT_FRAME = [['close shot from the chest up', 'upper body, close-up'], ['waist-up shot at arm\'s length', 'cowboy shot'], ['taken from slightly above, phone held high', 'from above'], ['taken from a low angle, phone held near the table or floor', 'from below'],
+    ['three-quarter view from the side', 'from side'], ['wider shot that lets the surroundings fill most of the frame', 'wide shot'], ['off-centre framing with something blurred in the foreground', 'blurry foreground, depth of field'], ['slightly tilted frame, as if shot in a hurry', 'dutch angle']];
+const SHOT_FULL = [['seen from a few steps back at eye level', 'full body'], ['seen from slightly above at a distance', 'full body, from above'], ['seen from a low angle at a distance', 'full body, from below'], ['three-quarter view from the side at a distance', 'full body, from side']];
+const ROOM_TAKES = ['in clear morning light', 'in warm late-afternoon light with long shadows', 'at dusk with the lamps just switched on', 'at night, lit only by its own lamps', 'on an overcast day with soft even light', 'with the camera standing at the opposite side of the room', 'with the camera a few steps to the left of the obvious spot', 'with the camera a few steps to the right of the obvious spot', 'with the furniture arranged in a different but sensible layout'];
+const any = list => list[Math.floor(Math.random() * list.length)];
 const OLD_QUALITY = 'High quality, detailed illustration with coherent lighting and a clean composition. No text, no captions, no watermark, no interface elements.';   // v0.4까지의 기본값(그림체가 섞여 있었다). 그대로 쓰던 사람만 새 기본값으로 바꾼다
 // 그림체: 자동(셋 중 하나) 또는 수동(직접 적기)
 const STYLES = {
@@ -141,6 +154,7 @@ function loadSettings() {
     for (const k of Object.keys(DEFAULTS)) if (S[k] === undefined) S[k] = structuredClone(DEFAULTS[k]);
     for (const k of Object.keys(FIXED_DEFAULTS)) if (S.fixed[k] === undefined) S.fixed[k] = FIXED_DEFAULTS[k];
     if (S.fixed.quality === OLD_QUALITY) S.fixed.quality = FIXED_DEFAULTS.quality;
+    if (OLD_CANDIDS.includes(S.fixed.candid)) S.fixed.candid = FIXED_DEFAULTS.candid;
     if (OLD_FACES.includes(S.fixed.face)) S.fixed.face = FIXED_DEFAULTS.face;   // 고치지 않은 예전 기본값만 새 기본값으로
     if (!S.styleMoved) { S.styleMoved = true; if (S.styleMode === 'semi') S.styleMode = 'natural'; }   // 기본 그림체가 생기기 전의 기본값(반실사)을 쓰던 경우만 옮긴다
     let no = Math.max(0, ...S.archive.map(a => a.no || 0));
@@ -586,7 +600,7 @@ function buildJob(h, o) {
     let who = st.who, tagNames = kind === 'outfit' ? [name] : [];
     const nai = S.provider === 'nai';
     const natural = S.styleMode === 'natural' && !nai;
-    let peopleN = 0, faceRefs = 0, fullBody = false;
+    let peopleN = 0, faceRefs = 0, fullBody = false, shot = null;
     if (kind === 'face') {
         // 기준 사진이 없을 때: 시트만 읽고 증명사진처럼 한 장. 참고 그림은 보내지 않는다
         size = '1024x1024'; aspect = '1:1';
@@ -674,16 +688,17 @@ function buildJob(h, o) {
         picked.forEach(it => addRef(it.image, `"${it.name}"`));
         const itemPhotos = !!o.extra || picked.some(it => it.image) || people.some(p2 => p2.clothes.some(it => it.image));
         fullBody = o.frame === 'full' && people.length > 0;
+        shot = people.length ? [any(SHOT_GAZE[people.length]), any(fullBody ? SHOT_FULL : SHOT_FRAME)] : null;
         fixed = [people.length ? `Exactly ${people.length === 2 ? 'two people' : 'one person'} in the picture` : '',
             fullBody ? (people.length === 2 ? 'Both people shown full length, from head to shoes inside the frame' : natural ? 'The whole figure from head to shoes inside the frame' : S.fixed.outfit) : '',
-            people.length ? S.fixed.candid : '', refLine(), itemPhotos ? EXACT : '', people.some(p2 => p2.clothes.length) ? 'Each person wears only the clothes listed for them' : ''];
+            people.length ? S.fixed.candid : '', shot ? `Direction for this shot (the scene asked for wins if it says otherwise): ${shot[0][0]}; ${shot[1][0]}` : '', refLine(), itemPhotos ? EXACT : '', people.some(p2 => p2.clothes.length) ? 'Each person wears only the clothes listed for them' : ''];
         const scene = note || (people.length ? 'Caught in the middle of something ordinary, not posing' : '');
         const things = picked.length ? `Things that appear: ${picked.map(describe).join('; ')}` : '';
         body = join([...people.map(p2 => `${p2.w.name}${p2.look ? ', ' + p2.look : ''}${p2.clothes.length ? `, wearing ${p2.clothes.map(describe).join(', ')}` : ''}`), scene, setting, things]);
         task = (note ? `The request is: "${note}". Turn it into a concrete visual description, staying close to what was asked.` : 'No particular scene was asked for: show them caught in the middle of something ordinary (not posing, not looking stiffly at the camera), and keep the background simple and real.')
             + (people.length ? ` It shows ${people.map(p2 => p2.w.token).join(' and ')}${people.length === 2 ? ' together, as two distinct people' : ''}.` : ' No people.')
             + people.map(p2 => ` ${p2.w.token} looks as described in ${p2.k === 'user' ? '<user_persona>' : 'the character sheet'}${p2.look ? ` (note: ${p2.look})` : ''}${p2.clothes.length ? ` and wears exactly: ${p2.clothes.map(describe).join(', ')}` : ''}.`).join('')
-            + (people.length ? ' Write it as a candid moment, not a posed portrait: unless the request says otherwise, nobody looks at or poses for the camera; say where each person is looking and what their hands and body are doing.' : '')
+            + (people.length ? ' Write it as a candid moment, not a posed portrait. Where each person looks follows the direction for this shot in the fixed part, unless the request says otherwise; say where each person is looking and what their hands and body are doing.' : '')
             + settingTask
             + (picked.length ? ` These things must appear, described the way {{user}} wrote them: ${picked.map(describe).join('; ')}.` : '');
         caption = clip(note || people.flatMap(p2 => p2.clothes.map(it => it.name)).join(', ') || tagNames.join(', '), 60);
@@ -699,12 +714,17 @@ function buildJob(h, o) {
     }
     if (S.styleMode === 'manual' && SLOT.test(S.styleManual) && !nai) wrap = S.styleManual;   // 직접 쓴 틀에 {{묘사}} 자리가 있으면 거기에 끼운다
     if (nai) {                                          // NovelAI: 문장 대신 태그
-        const frame = kind === 'face' ? 'solo, portrait, upper body, looking at viewer, straight-on, white background, simple background, extremely beautiful, gorgeous, perfect face, flawless skin, idol, supermodel, detailed beautiful eyes, long eyelashes, sharp jawline, glowing skin, masterpiece portrait' : kind === 'outfit' ? 'solo, full body, standing' : kind === 'room' ? `no humans, scenery, indoors, interior, ${{ wide: 'wide shot', corner: 'from above, high angle', iso: 'isometric, diorama', top: 'from above, top-down', front: 'straight-on, flat composition', window: 'window, backlighting' }[h.settings.roomView] || 'wide shot'}` : kind === 'item' ? 'no humans, still life, simple background, object focus' : (peopleN === 2 ? '2people' : peopleN === 1 ? 'solo' : 'no humans') + (peopleN ? ', candid, looking away' : '') + (fullBody ? ', full body' : '');
+        const frame = kind === 'face' ? 'solo, portrait, upper body, looking at viewer, straight-on, white background, simple background, extremely beautiful, gorgeous, perfect face, flawless skin, idol, supermodel, detailed beautiful eyes, long eyelashes, sharp jawline, glowing skin, masterpiece portrait' : kind === 'outfit' ? 'solo, full body, standing' : kind === 'room' ? `no humans, scenery, indoors, interior, ${{ wide: 'wide shot', corner: 'from above, high angle', iso: 'isometric, diorama', top: 'from above, top-down', front: 'straight-on, flat composition', window: 'window, backlighting' }[h.settings.roomView] || 'wide shot'}` : kind === 'item' ? 'no humans, still life, simple background, object focus' : (peopleN === 2 ? '2people' : peopleN === 1 ? 'solo' : 'no humans') + (peopleN ? `, candid, ${shot ? shot[0][1] + ', ' + shot[1][1] : 'looking away'}` : '') + (fullBody ? ', full body' : '');
         fixedText = [frame, kind === 'room' ? h.settings.roomNote : '', S.naiQuality, S.styleMode === 'manual' ? S.styleManual : '', h.settings.style].filter(Boolean).join(', ');
         if (task) task += ' Write the answer as comma-separated Danbooru-style tags in lowercase English (appearance, clothing, pose, setting, lighting), not sentences; at most 60 tags.';
         body = body.replace(/\. /g, ', ').replace(/\.$/, '');
         const map = { '1024x1536': '832x1216', '1536x1024': '1216x832', '1024x1024': '1024x1024' };
         size = map[size] || '1024x1024';
+    }
+    if (o.again && kind !== 'face' && kind !== 'item') {  // 다시 뽑기: 지난번과 다르게
+        const take = kind === 'room' && !nai ? `This is a new take of the same room, ${any(ROOM_TAKES)} (anything stated earlier wins)` : '';
+        if (take) fixedText = `${fixedText} ${take}.`;
+        if (task) task += ` This is a new take of a picture that was made before. Do not repeat it: keep every listed thing, person and garment, but choose a clearly different ${kind === 'room' ? 'arrangement, light and time of day' : 'moment, pose, light and corner of the setting'}.${o.again.prev ? ` The previous description was: "${clip(o.again.prev, 700)}"` : ''}`;
     }
     if (kind === 'face') kind = 'free';                  // 앨범에는 자유 그림으로 들어간다(만든 방법은 gen에 남는다)
     return { kind, who, tagNames, tail, wrap, nai, fixed: fixedText, body, task, prompt: clip(o.prompt, 8000) || null, refs: refList.map(r => r[0]), size, aspect, caption, item_ids: ids };
@@ -1141,7 +1161,7 @@ function setHtml(h, ch) {
         <div class="ah-dim">보내는 순서: 고정 프롬프트(시점) → 화질 → 그림체 → 묘사. 기본 그림체로 사람을 그릴 때는 기본 문장이 앞뒤를 감싸요. 뽑기 전에 "프롬프트 보기 · 고치기"로 한 장씩 고칠 수도 있어요.</div>
         <label>고정: 화질 · 공통${ta('fx', 'quality', S.fixed.quality, '', 3)}</label>
         <label>고정: 전신 사진의 시점${ta('fx', 'outfit', S.fixed.outfit, '', 3)}</label>
-        <label>고정: 인물 사진의 스냅 느낌 (카메라를 안 보게)${ta('fx', 'candid', S.fixed.candid, '', 4)}</label>
+        <label>고정: 인물 사진의 스냅 느낌 (시선·구도는 장마다 바뀜)${ta('fx', 'candid', S.fixed.candid, '', 4)}</label>
         <label>고정: 물건 그림의 시점${ta('fx', 'item', S.fixed.item, '', 3)}</label>
         <label>고정: 시트 기반 기준 얼굴 (증명사진)${ta('fx', 'face', S.fixed.face, '', 4)}</label>
         <div class="ah-row">${btn('fixedReset', '고정 프롬프트를 기본값으로', 'ah-pill ah-soft')}</div>
@@ -1407,10 +1427,13 @@ function regenOptions(e) {
 function regenFormHtml(h, e) {
     let n = 0;
     try { n = buildJob(h, regenOptions(e)).refs.length; } catch { /* 옷이 지워진 경우 등 */ }
-    return `<h3>다시 뽑기</h3><div class="ah-dim">이전에 뽑은 그림은 참고로 보내지 않고 처음부터 새로 그려요. 지난번에 보낸 프롬프트예요. 고칠 곳이 있으면 고친 뒤 뽑으세요.</div>
-        <textarea class="ah-in" name="prompt" rows="10">${esc(e.prompt)}</textarea>
-        <div class="ah-dim">같이 보내는 참고 사진 ${n}장(기준 사진과 옷·가구·물건 사진만). 새 그림은 앨범에 따로 들어가고, 지금 그림은 그대로 남아요. 누를 때마다 API 요금이 나가요.</div>
-        ${btn('runRegen', `${icon('fa-rotate')} 이 프롬프트로 다시 뽑기`, 'ah-yes ah-wide', `data-id="${e.id}"`)}`;
+    return `<h3>다시 뽑기</h3><div class="ah-dim">같은 재료로 새로 써서 뽑아요. 지난번과 다른 ${isPeople(e) ? '순간·시선·구도' : e.kind === 'room' ? '빛·시간·자리' : '모습'}로 나오게 해요. 이전 그림은 참고로 보내지 않아요.</div>
+        ${btn('runRegen', `${icon('fa-rotate')} 새로 써서 다시 뽑기`, 'ah-yes ah-wide', `data-id="${e.id}" data-fresh="1"`)}
+        <details class="ah-past"><summary>지난번 프롬프트 그대로(또는 고쳐서) 뽑기</summary>
+            <div class="ah-dim">같은 글을 그대로 보내면 비슷한 그림이 나와요. 고칠 곳만 고쳐서 보낼 때 쓰세요.</div>
+            <textarea class="ah-in" name="prompt" rows="10">${esc(e.prompt)}</textarea>
+            ${btn('runRegen', '이 프롬프트로 뽑기', 'ah-pill', `data-id="${e.id}"`)}</details>
+        <div class="ah-dim">같이 보내는 참고 사진 ${n}장(기준 사진과 옷·가구·물건 사진만). 새 그림은 앨범에 따로 들어가고, 지금 그림은 그대로 남아요. 누를 때마다 API 요금이 나가요.</div>`;
 }
 function shotSheetHtml(h, id) {
     const e = h.album.find(x => x.id === id);
@@ -1557,11 +1580,11 @@ async function act(name, el, fromSheet = false) {
         case 'regen': { const e = h.album.find(x => x.id === d.id); if (e) openSheet(regenFormHtml(h, e)); return; }
         case 'runRegen': {
             const e = h.album.find(x => x.id === d.id); if (!e) return;
-            const text = val('prompt');
-            if (!text) return toast('warning', '프롬프트가 비어 있어요');
+            const text = d.fresh ? '' : val('prompt');
+            if (!d.fresh && !text) return toast('warning', '프롬프트가 비어 있어요');
             const kw = whoOf(e) === 'user' ? 'user' : whoOf(e) === 'char' ? 'char' : st.who;
             const back = st.who; st.who = kw;            // 그 그림 주인의 집 기준으로 참고 사진을 고른다
-            const ok = startGenerate({ ...regenOptions(e), prompt: text });
+            const ok = startGenerate(d.fresh ? { ...regenOptions(e), again: { prev: e.desc || '' } } : { ...regenOptions(e), prompt: text });
             st.who = back;
             if (ok) { closeSheet(); render(); }
             return;
