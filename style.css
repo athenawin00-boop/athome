@@ -258,3 +258,18 @@ body[data-ah-theme="dark"] .ah-root, body[data-ah-theme="dark"] .popup:has(.ah-r
 @media (max-width: 340px) { .ah-root .ah-nav7 { width: 18px; } .ah-root .ah-dhead { padding-right: 44px; gap: 6px; } .ah-root .ah-tx b { font-size: 14px; } }
 #athome_settings .ah-refresh { align-self: flex-start; }
 .ah-root .ah-backrow { align-self: flex-start; display: inline-flex; align-items: center; background: var(--surface); border-radius: 999px !important; padding: 8px 14px 8px 12px; min-height: 36px; font-size: 13px; font-weight: 500; margin: -6px 0 12px; }
+/* 설정 탭 */
+.ah-root .ah-setcard { background: var(--surface); border-radius: var(--r-card) !important; padding: 16px; margin-top: 10px; display: flex; flex-direction: column; }
+.ah-root .ah-setcard h4 { margin: 0 0 4px; font-size: 16px; font-weight: 700; color: var(--ink); font-family: inherit; }
+.ah-root .ah-setcard label, .ah-root .ah-lbl2 { display: block; font-size: 12px; font-weight: 700; letter-spacing: .04em; color: var(--ink2); margin: 14px 0 0; }
+.ah-root .ah-setcard .ah-in { background: var(--bg) !important; }
+.ah-root .ah-setcard .ah-chip { background: var(--bg); }
+.ah-root .ah-setcard .ah-chip.ah-sel { background: var(--ink); }
+.ah-root .ah-setcard .ah-dim { margin: 8px 0 0; }
+.ah-root select.ah-in { appearance: auto; min-height: 50px; padding: 12px 14px; }
+.ah-root .ah-setcard details.ah-past { margin-top: 8px; }
+.ah-root .ah-setcard details.ah-past summary { padding: 8px 0; }
+#athome .ah-tabs .ah-btn { padding: 11px 16px; }
+@media (max-width: 400px) { #athome .ah-tabs .ah-btn { padding: 11px 12px; } #athome .ah-nav { padding: 0 14px 22px; } }
+@media (max-width: 340px) { #athome .ah-tabs .ah-btn { padding: 10px 9px; font-size: 13px; } #athome .ah-nav { padding: 0 8px 14px; } #athome .ah-fab { width: 50px; height: 50px; } }
+#athome .ah-tabs .ah-btn { min-width: 38px; }

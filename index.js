@@ -2,7 +2,7 @@
  * 게임이 아니다: 게이지·레벨·알림·재촉이 없다. 그림은 "뽑기"를 누를 때만 만든다. */
 
 const MODULE = 'at_home';
-const VERSION = '0.4.0';
+const VERSION = '0.5.0';
 const PROMPT_KEY = 'at_home_state';
 const MAX_JOBS = 2;
 const ctx = () => SillyTavern.getContext();
@@ -22,6 +22,8 @@ const DEFAULTS = {
     geminiModel: 'gemini-3.1-flash-image',
     theme: 'auto',
     writer: true,
+    styleMode: 'semi',
+    styleManual: '',
     writerChat: true,
     fixed: {},
     openaiModels: [],
@@ -36,10 +38,19 @@ const MODELS = {
 };
 // 고정 프롬프트: 시점과 화질은 여기서 정하고, 상황·묘사·배경은 모델이 써서 뒤에 붙인다
 const FIXED_DEFAULTS = {
-    quality: 'High quality, detailed illustration with coherent lighting and a clean composition. No text, no captions, no watermark, no interface elements.',
+    quality: 'High quality and finely detailed, with coherent lighting and a clean composition. No text, no captions, no watermark, no interface elements.',
     outfit: 'Full-body portrait of a single person, the whole figure from head to shoes inside the frame, eye-level camera, vertical composition.',
     item: 'A single object centered on a plain neutral background, product-shot framing, soft even light.',
 };
+const OLD_QUALITY = 'High quality, detailed illustration with coherent lighting and a clean composition. No text, no captions, no watermark, no interface elements.';   // v0.4까지의 기본값(그림체가 섞여 있었다). 그대로 쓰던 사람만 새 기본값으로 바꾼다
+// 그림체: 자동(셋 중 하나) 또는 수동(직접 적기)
+const STYLES = {
+    semi: ['반실사', 'Semi-realistic digital painting: realistic proportions and lighting, painterly rendering, soft detailed textures.'],
+    real: ['실사', 'Photorealistic photograph: natural light, true-to-life materials and skin texture, realistic depth of field, as if shot on a full-frame camera.'],
+    anime: ['애니메이션풍', 'Anime-style illustration: clean line art, cel shading, expressive but harmonious colours.'],
+    manual: ['수동', ''],
+};
+function styleText(h) { return [S.styleMode === 'manual' ? S.styleManual : (STYLES[S.styleMode] || STYLES.semi)[1], h?.settings.style].filter(Boolean).join(' '); }
 const VIEWS = {
     wide: ['입구에서 넓게', 'Wide-angle interior shot from eye level, standing at the entrance and looking in, the whole room visible.'],
     corner: ['위쪽 모서리에서', 'Interior seen from an upper corner of the room, three-quarter high angle, two walls and the floor visible.'],
@@ -63,7 +74,7 @@ let S = null;          // 설정
 let $root = null;      // 메인 화면
 let mainPopup = null;
 let sheet = null;      // 열려 있는 시트 { el, popup }
-const st = { together: false, tab: 'home', page: null, date: today(), filter: 'all', cal: false, jobs: new Set(), busy: new Set() };
+const st = { customModel: false, force: false, together: false, tab: 'home', page: null, date: today(), filter: 'all', cal: false, jobs: new Set(), busy: new Set() };
 
 /* ───────── 작은 도구 ───────── */
 function pad(n) { return String(n).padStart(2, '0'); }
@@ -89,6 +100,7 @@ function loadSettings() {
     S = es[MODULE];
     for (const k of Object.keys(DEFAULTS)) if (S[k] === undefined) S[k] = structuredClone(DEFAULTS[k]);
     for (const k of Object.keys(FIXED_DEFAULTS)) if (S.fixed[k] === undefined) S.fixed[k] = FIXED_DEFAULTS[k];
+    if (S.fixed.quality === OLD_QUALITY) S.fixed.quality = FIXED_DEFAULTS.quality;
 }
 function newHouse() {
     return { room: [], wardrobe: [], books: [], meals: [], album: [], outfits: [], dates: [], days: [], settings: { look: '', style: '', place: '', roomView: 'wide', roomSize: '1536x1024', roomKeep: true, roomNote: '' } };
@@ -310,7 +322,8 @@ function refreshPrompt() {
 function buildJob(h, o) {
     const ch = curChar();
     const name = ch?.name || 'the character';
-    const { look, style, place } = h.settings;
+    const { look, place } = h.settings;
+    const style = styleText(h);
     const fc = faces(h);
     const note = clip(o.note, 500);
     const sentence = x => /[.!?。]$/.test(x) ? x : x + '.';
@@ -427,7 +440,7 @@ async function callImageApi(job) {
     const refs = [];
     for (const p of job.refs) { try { refs.push(await toDataUrl(p)); } catch { /* 빠진 참고 그림은 건너뜀 */ } }
     if (S.provider === 'gemini') {
-        if (!S.geminiKey) throw new Error('Gemini API 키가 없어요. 확장 탭 > At Home에서 넣어 주세요.');
+        if (!S.geminiKey) throw new Error('Gemini API 키가 없어요. 설정 탭에서 넣어 주세요.');
         const parts = [{ text: job.prompt }, ...refs.map(u => ({ inline_data: { mime_type: u.slice(5, u.indexOf(';')), data: u.split(',')[1] } }))];
         const send = cfg => fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(S.geminiModel)}:generateContent`, {
             method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': S.geminiKey },
@@ -443,7 +456,7 @@ async function callImageApi(job) {
         }
         throw new Error(j?.promptFeedback?.blockReason ? `그림이 막혔어요 (${j.promptFeedback.blockReason})` : '이미지 API가 그림을 돌려주지 않았어요');
     }
-    if (!S.openaiKey) throw new Error('OpenAI API 키가 없어요. 확장 탭 > At Home에서 넣어 주세요.');
+    if (!S.openaiKey) throw new Error('OpenAI API 키가 없어요. 설정 탭에서 넣어 주세요.');
     const body = { model: S.openaiModel, prompt: job.prompt, size: job.size, quality: S.quality, n: 1 };
     if (refs.length) body.images = refs.map(u => ({ image_url: u }));
     const r = await fetch(`${S.openaiBase.replace(/\/+$/, '')}/images/${refs.length ? 'edits' : 'generations'}`, {
@@ -554,7 +567,7 @@ function homeHtml(h, ch) {
     return `
     <div class="ah-hero ${roomPic ? '' : 'ah-bare'}">
         ${roomPic ? `<img src="${src(roomPic.file)}" alt="방 그림" role="button" data-act="shot" data-id="${roomPic.id}"><div class="ah-shade"></div>` : ''}
-        <div class="ah-tr">${btn('pic', icon('fa-sliders'), 'ah-round', 'title="그림 설정 · 방 구도"')}${btn('house', icon('fa-ellipsis'), 'ah-round', 'title="이 집 설정"')}</div>
+        <div class="ah-tr">${btn('pic', icon('fa-sliders'), 'ah-round', 'title="방 구도 설정"')}</div>
         <div class="ah-ht"><h1>${esc(ch.name)}의 집</h1><small>${roomPic ? shortDate(roomPic.created_at) + '에 뽑은 방' : '아직 방 그림이 없어요'}</small></div>
         ${btn('gen', roomPic ? '다시 뽑기' : '방 그림 뽑기', 'ah-pill ah-heroact', 'data-kind="room"')}
         ${roomBusy ? '<span class="ah-wait">뽑는 중…</span>' : ''}
@@ -679,6 +692,82 @@ function albumHtml(h) {
         : `<div class="ah-empty">${f === 'ref' ? '기준 사진이 없어요.<br>사진을 올리고 기준 사진으로 정해 두면 얼굴이 유지돼요.' : f === 'fav' ? '즐겨찾기한 게 없어요.' : '아직 한 장도 없어요.<br>뽑은 그림과 올린 사진이 여기 모여요.'}</div>`}`;
 }
 
+/* ───────── 화면: 설정 ───────── */
+const BOOL_KEYS = new Set(['writer', 'writerChat', 'remark', 'inject', 'roomKeep']);
+function setHtml(h, ch) {
+    const chips = (scope, key, opts, cur) => `<div class="ah-chips">${opts.map(([v, l]) => btn('setChip', esc(l), `ah-chip ${String(cur) === String(v) ? 'ah-sel' : ''}`, `data-scope="${scope}" data-key="${key}" data-val="${esc(v)}"`)).join('')}</div>`;
+    const inp = (scope, key, v, ph = '', type = 'text') => `<input class="ah-in" type="${type}" data-scope="${scope}" data-key="${key}" value="${esc(v)}" placeholder="${esc(ph)}" autocomplete="off" autocapitalize="off" spellcheck="false">`;
+    const ta = (scope, key, v, ph = '', rows = 2) => `<textarea class="ah-in" rows="${rows}" data-scope="${scope}" data-key="${key}" placeholder="${esc(ph)}">${esc(v)}</textarea>`;
+    const onoff = (key, on, off) => chips('s', key, [['true', on], ['false', off]], !!S[key]);
+    const prov = S.provider === 'gemini' ? 'gemini' : 'openai';
+    const known = new Map(MODELS[prov]);
+    for (const id of S[prov + 'Models'] || []) if (!known.has(id)) known.set(id, id);
+    const model = S[prov + 'Model'];
+    const custom = st.customModel || !known.has(model);
+    const hs = h.settings;
+    let profiles = [];
+    try { profiles = ctx().ConnectionManagerRequestService.getSupportedProfiles(); } catch { /* 연결 관리자 없음 */ }
+    return `<div class="ah-sub"><b>설정</b></div>
+    <div class="ah-setcard"><h4>그림 API</h4>
+        ${chips('s', 'provider', [['openai', 'OpenAI'], ['gemini', 'Gemini']], prov)}
+        <label>API 키${inp('s', prov + 'Key', S[prov + 'Key'], prov === 'openai' ? 'sk-...' : 'Gemini API 키', 'password')}</label>
+        <label>모델<select class="ah-in" data-scope="model" data-key="${prov}Model">${[...known].map(([id, l]) => `<option value="${esc(id)}" ${!custom && id === model ? 'selected' : ''}>${esc(l === id ? id : `${l} · ${id}`)}</option>`).join('')}<option value="__custom" ${custom ? 'selected' : ''}>직접 입력…</option></select></label>
+        ${custom ? inp('s', prov + 'Model', model, '모델 이름 직접 입력') : ''}
+        <div class="ah-row">${btn('refreshModels', `${icon('fa-rotate')} 모델 목록 새로 받기`, 'ah-pill ah-soft')}</div>
+        ${prov === 'openai' ? `<span class="ah-lbl2">품질</span>${chips('s', 'quality', [['low', 'low'], ['medium', 'medium'], ['high', 'high'], ['xhigh', 'xhigh'], ['max', 'max']], S.quality)}<div class="ah-dim">xhigh, max는 GPT Image 2.5 이상만.</div>
+        <details class="ah-past"><summary>API 주소</summary>${inp('s', 'openaiBase', S.openaiBase, 'https://api.openai.com/v1')}</details>` : ''}
+        <div class="ah-dim">그림은 "뽑기"를 누를 때만 만들어요. 키는 실리태번 설정 파일에 그대로 저장됩니다.</div>
+    </div>
+    <div class="ah-setcard"><h4>그림체</h4>
+        ${chips('s', 'styleMode', Object.entries(STYLES).map(([k, v]) => [k, v[0]]), S.styleMode in STYLES ? S.styleMode : 'semi')}
+        ${S.styleMode === 'manual' ? ta('s', 'styleManual', S.styleManual, '직접 적은 그림체 프롬프트 (영어 권장). 예: soft watercolor, muted palette', 3) : `<div class="ah-dim">자동: ${esc((STYLES[S.styleMode] || STYLES.semi)[1])}</div>`}
+    </div>
+    <div class="ah-setcard"><h4>이미지 프롬프트</h4>
+        <span class="ah-lbl2">묘사 부분</span>${onoff('writer', '모델이 시트를 읽고 쓰기', '기본 문장만')}
+        ${S.writer ? `<span class="ah-lbl2">최근 대화 6개</span>${onoff('writerChat', '같이 읽기', '안 읽기')}` : ''}
+        <div class="ah-dim">보내는 순서: 고정 프롬프트(시점) → 화질 → 그림체 → 묘사. 뽑기 전에 "프롬프트 보기 · 고치기"로 한 장씩 고칠 수도 있어요.</div>
+        <label>고정: 화질 · 공통${ta('fx', 'quality', S.fixed.quality, '', 3)}</label>
+        <label>고정: 입은 모습의 시점${ta('fx', 'outfit', S.fixed.outfit, '', 3)}</label>
+        <label>고정: 물건 그림의 시점${ta('fx', 'item', S.fixed.item, '', 3)}</label>
+        <div class="ah-row">${btn('fixedReset', '고정 프롬프트를 기본값으로', 'ah-pill ah-soft')}</div>
+    </div>
+    <div class="ah-setcard" id="ah_sec_room"><h4>방 구도 · ${esc(ch.name)}</h4>
+        ${chips('h', 'roomView', Object.entries(VIEWS).map(([k, v]) => [k, v[0]]), hs.roomView in VIEWS ? hs.roomView : 'wide')}
+        <span class="ah-lbl2">그림 모양</span>${chips('h', 'roomSize', Object.entries(ROOM_SIZES).map(([k, v]) => [k, v[0]]), hs.roomSize in ROOM_SIZES ? hs.roomSize : '1536x1024')}
+        <span class="ah-lbl2">다시 뽑을 때</span>${chips('h', 'roomKeep', [['true', '이전 방 그림을 이어 그리기'], ['false', '구도를 새로 잡기']], !!hs.roomKeep)}
+        <div class="ah-dim">구도를 바꾼 뒤 처음 뽑을 때는 "구도를 새로 잡기"로 두세요.</div>
+        <label>구도에 덧붙일 말 (영어 권장)${ta('h', 'roomNote', hs.roomNote, 'evening, only the desk lamp is on')}</label>
+    </div>
+    <div class="ah-setcard"><h4>${esc(ch.name)}의 집</h4>
+        <label>생김새 (그림용)${ta('h', 'look', hs.look, '머리, 체형, 인상 등. 영어로 적으면 더 잘 따라요')}</label>
+        <label>어떤 집인지${ta('h', 'place', hs.place, '오래된 원룸, 바닷가 오두막 등')}</label>
+        <label>이 캐릭터에만 덧붙일 그림체${ta('h', 'style', hs.style, '비워도 됨')}</label>
+        <div class="ah-row">${btn('avatarRef', `${icon('fa-user')} 캐릭터 아바타를 기준 사진으로`, 'ah-pill ah-soft')}</div>
+    </div>
+    <div class="ah-setcard"><h4>한마디 · 롤플</h4>
+        <span class="ah-lbl2">넣어 주면 한마디 (넣을 때마다 모델 1번)</span>${onoff('remark', '켜기', '끄기')}
+        <span class="ah-lbl2">한마디 언어</span>${chips('s', 'remarkLang', [['ko', '한국어'], ['en', 'English']], S.remarkLang)}
+        <span class="ah-lbl2">롤플에 집 상태 알려주기</span>${onoff('inject', '켜기', '끄기')}
+        ${S.inject ? `<label>넣는 깊이 (0 = 맨 아래)${inp('s', 'injectDepth', S.injectDepth, '4', 'number')}</label>` : ''}
+        <label>한마디·이미지 프롬프트에 쓸 모델<select class="ah-in" data-scope="s" data-key="profileId"><option value="">지금 연결된 모델</option>${profiles.map(p2 => `<option value="${esc(p2.id)}" ${p2.id === S.profileId ? 'selected' : ''}>${esc(p2.name)}</option>`).join('')}</select></label>
+    </div>
+    <div class="ah-setcard"><h4>화면</h4>
+        ${chips('s', 'theme', [['auto', '실리태번 테마에 맞춤'], ['light', '밝게'], ['dark', '어둡게']], S.theme)}
+        <div class="ah-dim">At Home v${VERSION}</div>
+    </div>`;
+}
+function setValue(scope, key, raw) {
+    const h = house();
+    let v = raw;
+    if (BOOL_KEYS.has(key)) v = raw === 'true' || raw === true;
+    if (key === 'injectDepth') v = Math.max(0, Number(raw) || 0);
+    if (typeof v === 'string') v = v.trim();
+    if (scope === 'h') { if (h) h.settings[key] = v; }
+    else if (scope === 'fx') S.fixed[key] = v || FIXED_DEFAULTS[key];
+    else S[key] = v;
+    save();
+}
+
 /* ───────── 그리기 ───────── */
 function render() {
     if (!$root) return;
@@ -691,8 +780,8 @@ function render() {
     $root.toggleClass('ah-onhero', !!h && st.tab === 'home' && !st.page);
     if (!h) { main.innerHTML = `<div class="ah-empty">${ctx().groupId ? '그룹 채팅에서는 집을 열 수 없어요.<br>캐릭터 한 명과의 채팅에서 열어 주세요.' : '캐릭터를 먼저 골라 주세요.<br>고른 캐릭터의 집이 열려요.'}</div>`; return; }
     const active = document.activeElement;
-    if (active && main.contains(active) && active.matches('textarea') && active.value) return;   // 밥을 적는 중이면 다시 그리지 않는다
-    main.innerHTML = st.tab === 'diary' ? diaryHtml(h, ch) : st.tab === 'album' ? albumHtml(h) : st.page ? pageHtml(h, ch) : homeHtml(h, ch);
+    if (active && main.contains(active) && active.matches('textarea, input') && active.value && !st.force) return;   // 밥을 적는 중이면 다시 그리지 않는다
+    main.innerHTML = st.tab === 'set' ? setHtml(h, ch) : st.tab === 'diary' ? diaryHtml(h, ch) : st.tab === 'album' ? albumHtml(h) : st.page ? pageHtml(h, ch) : homeHtml(h, ch);
     main.scrollTop = top;
 }
 function shortDate(ts) { const d = new Date(ts); return (d.getFullYear() !== new Date().getFullYear() ? d.getFullYear() + '.' : '') + (d.getMonth() + 1) + '.' + d.getDate(); }
@@ -706,7 +795,7 @@ function applyTheme() {
 }
 
 /* ───────── 시트 ───────── */
-const OPENERS = new Set(['add', 'house', 'pic', 'addItem', 'addMeal', 'addDate', 'outfit', 'item', 'shot', 'gen', 'editItem', 'meal', 'memo']);
+const OPENERS = new Set(['add', 'addItem', 'addMeal', 'addDate', 'outfit', 'item', 'shot', 'gen', 'editItem', 'meal', 'memo']);
 let sheetStack = [];   // 지나온 시트들(다시 열 때 쓸 동작)
 let curAct = null;     // 지금 시트를 열고 있는 동작
 let goingBack = false;
@@ -853,7 +942,7 @@ function genFormHtml(h, kind, id) {
     return `<h3>${titles[kind]}</h3>${body}
         ${kind !== 'item' && kind !== 'room' && kind !== 'edit' && !fc ? '<div class="ah-dim">앨범에서 사진을 "기준 사진"으로 정해 두면 얼굴을 맞춰 그려요.</div>' : ''}
         <details class="ah-past"><summary data-act="dry" data-kind="${kind}" data-id="${id || ''}">프롬프트 보기 · 고치기</summary><textarea class="ah-in" name="prompt" rows="6" placeholder="열면 지금 내용으로 프롬프트를 만들어 보여 줘요. 여기 적힌 글은 그대로 보냅니다."></textarea></details>
-        <div class="ah-dim">${S.writer && kind !== 'edit' ? '고정 프롬프트(시점·화질) 뒤에, 모델이 캐릭터 시트를 읽고 쓴 묘사를 붙여서 보내요. ' : ''}${esc(provider)} · 누를 때마다 API 요금이 나가요.${hasKey ? '' : ' <b>API 키가 아직 없어요 (확장 탭 &gt; At Home).</b>'}</div>
+        <div class="ah-dim">${S.writer && kind !== 'edit' ? '고정 프롬프트(시점·화질) 뒤에, 모델이 캐릭터 시트를 읽고 쓴 묘사를 붙여서 보내요. ' : ''}${esc(provider)} · 누를 때마다 API 요금이 나가요.${hasKey ? '' : ' <b>API 키가 아직 없어요 (아래 설정 탭).</b>'}</div>
         ${btn('runGen', `${icon('fa-wand-magic-sparkles')} 뽑기`, 'ah-yes ah-wide', `data-kind="${kind}" data-id="${id || ''}"`)}`;
 }
 function shotSheetHtml(h, id) {
@@ -872,33 +961,6 @@ function shotSheetHtml(h, id) {
         </div>
         ${e.prompt ? `<details class="ah-past"><summary>보낸 프롬프트</summary><div class="ah-dim">${esc(e.prompt)}</div></details>` : ''}`;
 }
-function picSettingsHtml(h) {
-    const st2 = h.settings;
-    return `<h3>그림 설정</h3>
-        <span class="ah-lbl">방 구도</span>${chipsHtml('roomView', Object.entries(VIEWS).map(([k, v]) => [k, v[0]]), st2.roomView in VIEWS ? st2.roomView : 'wide')}
-        <span class="ah-lbl">방 그림 모양</span>${chipsHtml('roomSize', Object.entries(ROOM_SIZES).map(([k, v]) => [k, v[0]]), st2.roomSize in ROOM_SIZES ? st2.roomSize : '1536x1024')}
-        <span class="ah-lbl">다시 뽑을 때</span>${chipsHtml('roomKeep', [['1', '이전 방 그림을 이어 그리기'], ['0', '구도를 새로 잡기']], st2.roomKeep ? '1' : '0')}
-        <div class="ah-dim">구도를 바꾼 뒤 처음 뽑을 때는 "구도를 새로 잡기"로 두세요. 이어 그리면 예전 구도를 따라갑니다.</div>
-        <label>구도에 덧붙일 말 (영어 권장)<textarea class="ah-in" name="roomNote" rows="2" placeholder="evening, only the desk lamp is on">${esc(st2.roomNote)}</textarea></label>
-        <details class="ah-past"><summary>고정 프롬프트 (모든 캐릭터 공통)</summary>
-            <div class="ah-dim">시점과 화질을 고정하는 문장이에요. 이 뒤에 모델이 쓴 상황·묘사·배경이 붙습니다.</div>
-            <label>화질 · 공통<textarea class="ah-in" name="fx_quality" rows="3">${esc(S.fixed.quality)}</textarea></label>
-            <label>입은 모습의 시점<textarea class="ah-in" name="fx_outfit" rows="3">${esc(S.fixed.outfit)}</textarea></label>
-            <label>물건 그림의 시점<textarea class="ah-in" name="fx_item" rows="3">${esc(S.fixed.item)}</textarea></label>
-            <div class="ah-row">${btn('fixedReset', '기본값으로', 'ah-pill')}</div>
-        </details>
-        ${btn('savePic', '저장', 'ah-yes ah-wide')}`;
-}
-function houseSettingsHtml(h, ch) {
-    return `<h3>${esc(ch.name)}의 집 설정</h3>
-        <label>생김새 (그림용)<textarea class="ah-in" name="look" rows="2" placeholder="머리, 체형, 인상 등. 영어로 적으면 더 잘 따라요">${esc(h.settings.look)}</textarea></label>
-        <label>어떤 집인지<textarea class="ah-in" name="place" rows="2" placeholder="오래된 원룸, 바닷가 오두막 등">${esc(h.settings.place)}</textarea></label>
-        <label>그림체<textarea class="ah-in" name="style" rows="2" placeholder="수채화풍, 따뜻한 저녁 빛 등">${esc(h.settings.style)}</textarea></label>
-        ${btn('saveHouse', '저장', 'ah-yes ah-wide')}
-        <div class="ah-row ah-wrap">${btn('avatarRef', `${icon('fa-user')} 캐릭터 아바타를 기준 사진으로`, 'ah-pill')}</div>
-        <div class="ah-dim">API 키, 모델, 한마디, 롤플에 알려주기는 확장 탭 &gt; At Home에서 정해요. · v${VERSION}</div>`;
-}
-
 /* ───────── 동작 ───────── */
 let formPhoto = null;   // 폼에 붙여 둔 사진(base64)
 async function act(name, el, fromSheet = false) {
@@ -940,13 +1002,23 @@ async function act(name, el, fromSheet = false) {
         case 'togMeal': { const m = h.meals.find(x => x.id === d.id); if (m) { m.together = !m.together; save(); closeSheet(); } break; }
         case 'memo': { const rec = h.days.find(x => x.date === st.date) || {}; openSheet(`<h3>${dateLabel(st.date)} 메모</h3>${rec.char ? `<div class="ah-reply"><b>${esc(ch.name)}</b>${esc(rec.char)}</div>` : ''}<textarea class="ah-in" name="memo" rows="3" placeholder="그날 한 줄">${esc(rec.note)}</textarea><div class="ah-rowbtn">${btn('dayLine', `${esc(ch.name)}의 한 줄 ${rec.char ? '다시 ' : ''}받기`, 'ah-no')}${btn('saveMemo', '저장', 'ah-yes')}</div>`); return; }
         case 'saveMemo': { const rec = dayRec(h, st.date); rec.note = clip(val('memo'), 1000); if (!rec.note && !rec.char) h.days = h.days.filter(x => x !== rec); save(); closeSheet(); break; }
-        case 'house': openSheet(houseSettingsHtml(h, ch)); return;
-        case 'pic': openSheet(picSettingsHtml(h)); return;
-        case 'fixedReset': for (const k of Object.keys(FIXED_DEFAULTS)) { const ta = sheet?.el.querySelector(`[name="fx_${k}"]`); if (ta) ta.value = FIXED_DEFAULTS[k]; } return;
-        case 'savePic': {
-            Object.assign(h.settings, { roomView: chipVals('roomView')[0] || 'wide', roomSize: chipVals('roomSize')[0] || '1536x1024', roomKeep: chipVals('roomKeep')[0] !== '0', roomNote: clip(val('roomNote'), 300) });
-            for (const k of Object.keys(FIXED_DEFAULTS)) S.fixed[k] = clip(val('fx_' + k), 1000) || FIXED_DEFAULTS[k];
-            save(); toast('success', '그림 설정을 저장했어요'); if (sheetStack.length) { await backSheet(); return; } closeSheet(); break;
+        case 'house': closeSheet(); st.tab = 'set'; st.page = null; toTop(); break;
+        case 'pic': closeSheet(); st.tab = 'set'; st.page = null; render(); $root.find('#ah_sec_room')[0]?.scrollIntoView({ block: 'start' }); return;
+        case 'setChip': {
+            setValue(d.scope, d.key, d.val);
+            if (d.key === 'provider') st.customModel = false;
+            st.force = true; render(); st.force = false; return;
+        }
+        case 'fixedReset': Object.assign(S.fixed, FIXED_DEFAULTS); save(); st.force = true; render(); st.force = false; toast('success', '고정 프롬프트를 기본값으로 돌렸어요'); return;
+        case 'refreshModels': {
+            const prov = S.provider === 'gemini' ? 'gemini' : 'openai';
+            try {
+                const ids = await fetchModels(prov);
+                if (!ids.length) return toast('warning', '이미지 모델을 찾지 못했어요. 기본 목록을 그대로 써요.');
+                S[prov + 'Models'] = ids; save(); st.force = true; render(); st.force = false;
+                toast('success', `이미지 모델 ${ids.length}개를 받았어요.`);
+            } catch (e) { toast('error', '목록을 받지 못했어요. ' + (e.message || '')); }
+            return;
         }
         case 'addItem': formPhoto = null; openSheet(itemFormHtml(d.coll)); return;
         case 'addMeal': formPhoto = null; openSheet(mealFormHtml()); return;
@@ -1060,7 +1132,6 @@ async function act(name, el, fromSheet = false) {
             for (const coll of Object.keys(COLLS)) for (const it of h[coll]) if (it.image === e.file) it.image = null;
             dropFile(h, e.file); save(); closeSheet(); break;
         }
-        case 'saveHouse': Object.assign(h.settings, { look: clip(val('look'), 600), place: clip(val('place'), 400), style: clip(val('style'), 400) }); save(); closeSheet(); toast('success', '저장했어요'); break;
         case 'avatarRef': {
             try {
                 const u = await toDataUrl(`/characters/${encodeURIComponent(ch.avatar)}`);
@@ -1098,6 +1169,13 @@ function wire(el) {
     el.addEventListener('change', e => {
         const t = e.target; const h = house();
         if (!h) return;
+        if (t.dataset.key) {
+            if (t.dataset.scope === 'model') {
+                if (t.value === '__custom') { st.customModel = true; } else { st.customModel = false; S[t.dataset.key] = t.value; save(); }
+                st.force = true; render(); st.force = false; return;
+            }
+            setValue(t.dataset.scope, t.dataset.key, t.value); return;
+        }
         if (t.dataset.field === 'note') { const v = clip(t.value, 1000); const rec = dayRec(h, st.date); rec.note = v; if (!rec.note && !rec.char) h.days = h.days.filter(x => x !== rec); save(); }
         if (t.dataset.shot) { const e2 = h.album.find(x => x.id === t.dataset.shot); if (e2) { e2.caption = clip(t.value, 60); save(); render(); } }
     });
@@ -1109,7 +1187,7 @@ function buildRoot() {
     el.id = 'athome';
     el.className = 'ah-root';
     el.innerHTML = `${btn('close', '×', 'ah-round ah-x', 'title="닫기"')}<div class="ah-main"></div>
-        <div class="ah-nav"><div class="ah-tabs">${btn('tab', '집', '', 'data-tab="home"')}${btn('tab', '일기', '', 'data-tab="diary"')}${btn('tab', '앨범', '', 'data-tab="album"')}</div>${btn('add', '+', 'ah-fab', 'title="넣어주기"')}</div>`;
+        <div class="ah-nav"><div class="ah-tabs">${btn('tab', '집', '', 'data-tab="home"')}${btn('tab', '일기', '', 'data-tab="diary"')}${btn('tab', '앨범', '', 'data-tab="album"')}${btn('tab', '설정', '', 'data-tab="set"')}</div>${btn('add', '+', 'ah-fab', 'title="넣어주기"')}</div>`;
     wire(el);
     $root = $(el);
 }
@@ -1140,83 +1218,12 @@ function settingsHtml() {
     return `<div class="inline-drawer" id="athome_settings"><div class="inline-drawer-toggle inline-drawer-header"><b>At Home <small>v${VERSION}</small></b><div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div></div>
     <div class="inline-drawer-content"><div class="ah-set">
         <div class="menu_button menu_button_icon" id="ah_open"><i class="fa-solid fa-house-chimney"></i><span>지금 캐릭터의 집 열기</span></div>
-        <label class="checkbox_label"><input type="checkbox" id="ah_inject"><span>롤플에 집 상태 알려주기</span></label>
-        <label>넣는 깊이 (0 = 맨 아래)<input type="number" class="text_pole" id="ah_depth" min="0" max="100"></label>
-        <label class="checkbox_label"><input type="checkbox" id="ah_remark"><span>넣어 주면 캐릭터가 한마디 (넣을 때마다 모델 1번)</span></label>
-        <label>한마디 언어<select class="text_pole" id="ah_lang"><option value="ko">한국어</option><option value="en">English</option></select></label>
-        <label class="checkbox_label"><input type="checkbox" id="ah_writer"><span>이미지 프롬프트를 모델이 쓰기 (뽑을 때마다 모델 1번)</span></label>
-        <label class="checkbox_label"><input type="checkbox" id="ah_wchat"><span>프롬프트를 쓸 때 최근 대화 6개도 읽기</span></label>
-        <label>한마디·이미지 프롬프트에 쓸 연결 프로필<select class="text_pole" id="ah_profile"></select></label>
-        <hr>
-        <label>집 화면 색<select class="text_pole" id="ah_theme"><option value="auto">실리태번 테마에 맞춤</option><option value="light">밝게</option><option value="dark">어둡게</option></select></label>
-        <label>이미지 API<select class="text_pole" id="ah_provider"><option value="openai">OpenAI</option><option value="gemini">Gemini</option></select></label>
-        <div data-p="openai">
-            <label>OpenAI API 키<input type="password" class="text_pole" id="ah_okey" autocomplete="off" placeholder="sk-..."></label>
-            <label>모델<select class="text_pole" id="ah_omodel_sel"></select></label>
-            <input class="text_pole" id="ah_omodel" placeholder="모델 이름 직접 입력">
-            <div class="menu_button menu_button_icon ah-refresh" data-p-refresh="openai"><i class="fa-solid fa-rotate"></i><span>모델 목록 새로 받기</span></div>
-            <label>품질<select class="text_pole" id="ah_quality"><option value="low">low (빠르고 싸게)</option><option value="medium">medium</option><option value="high">high</option><option value="xhigh">xhigh (2.5 이상만)</option><option value="max">max (2.5 이상만)</option></select></label>
-            <label>API 주소<input class="text_pole" id="ah_obase"></label>
-        </div>
-        <div data-p="gemini">
-            <label>Gemini API 키<input type="password" class="text_pole" id="ah_gkey" autocomplete="off"></label>
-            <label>모델<select class="text_pole" id="ah_gmodel_sel"></select></label>
-            <input class="text_pole" id="ah_gmodel" placeholder="모델 이름 직접 입력">
-            <div class="menu_button menu_button_icon ah-refresh" data-p-refresh="gemini"><i class="fa-solid fa-rotate"></i><span>모델 목록 새로 받기</span></div>
-        </div>
-        <small>그림은 집 화면에서 "뽑기"를 누를 때만 만들어요. 키는 실리태번 설정 파일(settings.json)에 그대로 저장됩니다.</small>
+        <small>API 키, 모델, 그림체, 프롬프트, 한마디 설정은 집 화면 아래의 "설정" 탭에 있어요.</small>
     </div></div></div>`;
 }
 function bindSettings() {
     $('#extensions_settings').append(settingsHtml());
-    const bind = (id, key, type = 'val') => {
-        const $e = $(id);
-        if (type === 'check') $e.prop('checked', !!S[key]).on('change', () => { S[key] = $e.prop('checked'); save(); render(); });
-        else $e.val(S[key]).on('change input', () => { S[key] = type === 'num' ? Number($e.val()) || 0 : String($e.val()).trim(); save(); showProvider(); });
-    };
-    const showProvider = () => $('#athome_settings [data-p]').each((_, el) => $(el).toggle(el.dataset.p === S.provider));
-    bind('#ah_inject', 'inject', 'check'); bind('#ah_depth', 'injectDepth', 'num'); bind('#ah_remark', 'remark', 'check'); bind('#ah_writer', 'writer', 'check'); bind('#ah_wchat', 'writerChat', 'check'); bind('#ah_lang', 'remarkLang');
-    bind('#ah_provider', 'provider'); bind('#ah_okey', 'openaiKey'); bind('#ah_omodel', 'openaiModel'); bind('#ah_quality', 'quality'); bind('#ah_obase', 'openaiBase');
-    bind('#ah_theme', 'theme'); $('#ah_theme').on('change', () => render());
-    bind('#ah_gkey', 'geminiKey'); bind('#ah_gmodel', 'geminiModel');
-    const fillModels = (prov) => {
-        const key = prov + 'Model', $sel = $(prov === 'openai' ? '#ah_omodel_sel' : '#ah_gmodel_sel'), $inp = $(prov === 'openai' ? '#ah_omodel' : '#ah_gmodel');
-        const known = new Map(MODELS[prov]);
-        for (const id of S[prov + 'Models'] || []) if (!known.has(id)) known.set(id, id);
-        $sel.empty();
-        for (const [id, label] of known) $sel.append($('<option>').val(id).text(label === id ? id : `${label} · ${id}`));
-        $sel.append('<option value="__custom">직접 입력…</option>');
-        const custom = !known.has(S[key]);
-        $sel.val(custom ? '__custom' : S[key]); $inp.toggle(custom).val(S[key]);
-    };
-    for (const prov of ['openai', 'gemini']) {
-        fillModels(prov);
-        $(prov === 'openai' ? '#ah_omodel_sel' : '#ah_gmodel_sel').on('change', function () {
-            const v = String($(this).val());
-            const $inp = $(prov === 'openai' ? '#ah_omodel' : '#ah_gmodel');
-            if (v === '__custom') { $inp.show().trigger('focus'); return; }
-            S[prov + 'Model'] = v; $inp.hide().val(v); save();
-        });
-    }
-    $('#athome_settings [data-p-refresh]').on('click', async function () {
-        const prov = this.dataset.pRefresh;
-        try {
-            const ids = await fetchModels(prov);
-            if (!ids.length) return toast('warning', '이미지 모델을 찾지 못했어요. 기본 목록을 그대로 써요.');
-            S[prov + 'Models'] = ids; save(); fillModels(prov);
-            toast('success', `이미지 모델 ${ids.length}개를 받았어요.`);
-        } catch (e) { toast('error', '목록을 받지 못했어요. ' + (e.message || '')); }
-    });
-    showProvider();
     $('#ah_open').on('click', () => { open(); });
-    const fillProfiles = () => {
-        const $p = $('#ah_profile').empty().append('<option value="">지금 연결된 모델</option>');
-        try { for (const p of ctx().ConnectionManagerRequestService.getSupportedProfiles()) $p.append($('<option>').val(p.id).text(p.name)); } catch { /* 연결 관리자 없음 */ }
-        $p.val(S.profileId || '');
-        if ($p.val() === null) $p.val('');
-    };
-    fillProfiles();
-    $('#ah_profile').on('change', function () { S.profileId = String($(this).val() || ''); save(); }).on('mousedown focus', () => { const v = S.profileId; fillProfiles(); $('#ah_profile').val(v || ''); });
 }
 
 /* ───────── 시작 ───────── */
