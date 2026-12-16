@@ -2,7 +2,7 @@
  * 게임이 아니다: 게이지·레벨·알림·재촉이 없다. 그림은 "뽑기"를 누를 때만 만든다. */
 
 const MODULE = 'at_home';
-const VERSION = '0.16.0';
+const VERSION = '0.16.1';
 const PROMPT_KEY = 'at_home_state';
 const MAX_JOBS = 2;
 const ctx = () => SillyTavern.getContext();
@@ -441,11 +441,18 @@ function pickPhoto() {
     return new Promise(resolve => {
         const inp = document.createElement('input');
         inp.type = 'file'; inp.accept = 'image/*';
-        inp.onchange = async () => {
+        // 아이폰(크롬·사파리)은 화면에 붙어 있지 않은 입력칸에서는 고른 사진을 알려 주지 않는다 → 열려 있는 창 안에 숨겨서 붙인다
+        for (const [k, v] of Object.entries({ position: 'fixed', left: '0', top: '0', width: '1px', height: '1px', opacity: '0', 'pointer-events': 'none', display: 'block' })) inp.style.setProperty(k, v, 'important');
+        inp.setAttribute('aria-hidden', 'true'); inp.tabIndex = -1;
+        let done = false;
+        const finish = v => { if (done) return; done = true; setTimeout(() => inp.remove(), 0); resolve(v); };
+        inp.addEventListener('change', async () => {
             const f = inp.files?.[0];
-            if (!f) return resolve(null);
-            try { resolve(await readPhoto(f)); } catch (e) { toast('error', e.message); resolve(null); }
-        };
+            if (!f) return finish(null);
+            try { finish(await readPhoto(f)); } catch (e) { toast('error', e.message); finish(null); }
+        });
+        inp.addEventListener('cancel', () => finish(null));
+        ([...document.querySelectorAll('dialog[open]')].pop() || document.body).appendChild(inp);
         inp.click();
     });
 }
