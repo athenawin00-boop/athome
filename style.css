@@ -334,3 +334,21 @@ body[data-ah-theme="dark"] .ah-root, body[data-ah-theme="dark"] .popup:has(.ah-r
 .ah-root .ah-photorow { margin: 10px 0 0; align-items: center; }
 .ah-root .ah-compose .ah-bar { flex-wrap: wrap; }
 .ah-root .ah-names em { font-size: 11px; margin-right: 2px; }
+/* v0.12: 사진 만들기가 중심 */
+.ah-root .ah-gone { display: none !important; }
+.ah-root .ah-w.ah-span2 { grid-row: span 2; min-height: 0; }
+.ah-root .ah-w.ah-span2 img { position: absolute; inset: 0; }
+.ah-root .ah-fit { font-size: 11px; color: var(--ink2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: auto; }
+.ah-root .ah-line { display: flex; align-items: center; gap: 10px; background: var(--surface); border-radius: 999px !important; padding: 10px 16px; margin-bottom: 10px; min-height: 40px; font-size: 13px; min-width: 0; }
+.ah-root .ah-line b { flex: none; max-width: 38%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--ink2); }
+.ah-root .ah-line span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.ah-root .ah-line span.ah-none { color: var(--ink3); font-weight: 400; }
+.ah-root .ah-start small { font-size: 11px; color: var(--ink3); font-weight: 600; }
+.ah-root .ah-start .ah-textlink { align-self: flex-start; margin-top: 4px; min-height: 32px; }
+.ah-root .ah-onhero2 .ah-whob { display: inline-flex; align-items: center; gap: 6px; padding: 3px 12px 3px 3px; max-width: none; overflow: visible; }
+.ah-root .ah-onhero2 .ah-wn { max-width: 84px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ah-root .ah-face { flex: none; width: 32px; height: 32px; border-radius: 50% !important; overflow: hidden; display: inline-flex; align-items: center; justify-content: center; background: var(--fill); color: var(--ink2); font-size: 12px; }
+.ah-root .ah-face img { width: 100%; height: 100%; object-fit: cover; object-position: top; }
+.ah-root .ah-face.ah-noface { border: 1.5px dashed var(--ink3); }
+@media (max-width: 380px) { .ah-root .ah-onhero2 .ah-whob:not(.ah-sel) { padding-right: 3px; } .ah-root .ah-onhero2 .ah-whob:not(.ah-sel) .ah-wn { display: none; } .ah-root .ah-onhero2 .ah-wn { max-width: 70px; } }
+#athome .ah-fab i { font-size: 21px; }

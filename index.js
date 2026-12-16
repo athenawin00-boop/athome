@@ -2,7 +2,7 @@
  * 게임이 아니다: 게이지·레벨·알림·재촉이 없다. 그림은 "뽑기"를 누를 때만 만든다. */
 
 const MODULE = 'at_home';
-const VERSION = '0.11.0';
+const VERSION = '0.12.0';
 const PROMPT_KEY = 'at_home_state';
 const MAX_JOBS = 2;
 const ctx = () => SillyTavern.getContext();
@@ -14,6 +14,7 @@ const DEFAULTS = {
     remarkLang: 'ko',
     profileId: '',
     profileWork: '__same',
+    homeLine: true,
     provider: 'openai',
     openaiKey: '',
     openaiBase: 'https://api.openai.com/v1',
@@ -272,6 +273,9 @@ function findItem(_h, id) {
     return null;
 }
 function allHere(h) { return [...h.wardrobe, ...h.room, ...h.books].filter(here); }
+/** 사람이 나오는 사진인가(예전의 '입은 모습' 포함). 방·물건 그림은 재료 그림 */
+function isPeople(e) { return e.kind === 'outfit' || (e.kind === 'free' && !!e.gen && (e.gen.kind === 'face' || ['char', 'user', 'both'].includes(e.gen.cast))); }
+function latestPeople(h, key) { return h.album.filter(e => e.status === 'done' && e.file && isPeople(e) && [key, 'both'].includes(whoOf(e))).sort((a, b) => b.created_at - a.created_at)[0] || null; }
 function todayOutfit(h, d = today()) { return h.outfits.find(o => o.date === d) || null; }
 function namesOf(h, ids) { return (ids || []).map(id => findItem(h, id)?.it?.name).filter(Boolean); }
 function latest(h, kind, key = st.who) {
@@ -574,7 +578,7 @@ function buildJob(h, o) {
     let who = st.who, tagNames = kind === 'outfit' ? [name] : [];
     const nai = S.provider === 'nai';
     const natural = S.styleMode === 'natural' && !nai;
-    let peopleN = 0, faceRefs = 0;
+    let peopleN = 0, faceRefs = 0, fullBody = false;
     if (kind === 'face') {
         // 기준 사진이 없을 때: 시트만 읽고 증명사진처럼 한 장. 참고 그림은 보내지 않는다
         size = '1024x1024'; aspect = '1:1';
@@ -621,7 +625,7 @@ function buildJob(h, o) {
         caption = f.it.name;
     } else {
         kind = 'free';
-        if (!note) throw new Error('어떤 그림인지 적어 주세요');
+        if (!note && (o.base_id || !['char', 'user', 'both'].includes(o.cast))) throw new Error('어떤 그림인지 적어 주세요');
         const base = h.album.find(e => e.id === o.base_id);
         if (base) {
             if (!base.file) throw new Error('바탕이 될 그림이 없어요');
@@ -637,8 +641,8 @@ function buildJob(h, o) {
             const w = k === 'user' ? userWho() : charWho(); const hh = peekHouse(k);
             const fs = faces(null, k).slice(0, maxFace);
             fs.forEach(f => addRef(f, `reference photo of ${w.name}: keep this person's face and build identical`));
-            const of = hh ? todayOutfit(hh) : null;
-            const clothes = of ? hh.wardrobe.filter(it => of.item_ids.includes(it.id) && here(it)) : [];
+            const wearIds = o.wear?.[k] || (hh ? todayOutfit(hh)?.item_ids : null) || [];   // 고른 옷이 없으면 오늘 차림
+            const clothes = hh ? hh.wardrobe.filter(it => wearIds.includes(it.id) && here(it)) : [];
             clothes.slice(0, maxClothes).forEach(it => addRef(it.image, `"${it.name}", worn by ${w.name}`));
             return { w, k, clothes, look: hh?.settings.look || '', hasFace: fs.length > 0 };
         });
@@ -661,15 +665,19 @@ function buildJob(h, o) {
         ids = picked.map(it => it.id);
         picked.forEach(it => addRef(it.image, `"${it.name}"`));
         const itemPhotos = !!o.extra || picked.some(it => it.image) || people.some(p2 => p2.clothes.some(it => it.image));
-        fixed = [people.length ? `Exactly ${people.length === 2 ? 'two people' : 'one person'} in the picture` : '', refLine(), itemPhotos ? EXACT : ''];
+        fullBody = o.frame === 'full' && people.length > 0;
+        fixed = [people.length ? `Exactly ${people.length === 2 ? 'two people' : 'one person'} in the picture` : '',
+            fullBody ? (people.length === 2 ? 'Both people shown full length, from head to shoes inside the frame' : natural ? 'The whole figure from head to shoes inside the frame' : S.fixed.outfit) : '',
+            refLine(), itemPhotos ? EXACT : '', people.some(p2 => p2.clothes.length) ? 'Each person wears only the clothes listed for them' : ''];
+        const scene = note || (people.length ? 'Caught in the middle of something ordinary, not posing' : '');
         const things = picked.length ? `Things that appear: ${picked.map(describe).join('; ')}` : '';
-        body = join([...people.map(p2 => `${p2.w.name}${p2.look ? ', ' + p2.look : ''}${p2.clothes.length ? `, wearing ${p2.clothes.map(describe).join(', ')}` : ''}`), note, setting, things]);
-        task = `The request is: "${note}". Turn it into a concrete visual description, staying close to what was asked.`
+        body = join([...people.map(p2 => `${p2.w.name}${p2.look ? ', ' + p2.look : ''}${p2.clothes.length ? `, wearing ${p2.clothes.map(describe).join(', ')}` : ''}`), scene, setting, things]);
+        task = (note ? `The request is: "${note}". Turn it into a concrete visual description, staying close to what was asked.` : 'No particular scene was asked for: show them caught in the middle of something ordinary (not posing, not looking stiffly at the camera), and keep the background simple and real.')
             + (people.length ? ` It shows ${people.map(p2 => p2.w.token).join(' and ')}${people.length === 2 ? ' together, as two distinct people' : ''}.` : ' No people.')
             + people.map(p2 => ` ${p2.w.token} looks as described in ${p2.k === 'user' ? '<user_persona>' : 'the character sheet'}${p2.look ? ` (note: ${p2.look})` : ''}${p2.clothes.length ? ` and wears exactly: ${p2.clothes.map(describe).join(', ')}` : ''}.`).join('')
             + settingTask
             + (picked.length ? ` These things must appear, described the way {{user}} wrote them: ${picked.map(describe).join('; ')}.` : '');
-        caption = clip(note, 60);
+        caption = clip(note || people.flatMap(p2 => p2.clothes.map(it => it.name)).join(', ') || tagNames.join(', '), 60);
         size = o.size in FREE_SIZES ? o.size : '1024x1024';
         aspect = FREE_SIZES[size][1];
     }
@@ -682,7 +690,7 @@ function buildJob(h, o) {
     }
     if (S.styleMode === 'manual' && SLOT.test(S.styleManual) && !nai) wrap = S.styleManual;   // 직접 쓴 틀에 {{묘사}} 자리가 있으면 거기에 끼운다
     if (nai) {                                          // NovelAI: 문장 대신 태그
-        const frame = kind === 'face' ? 'solo, portrait, upper body, looking at viewer, straight-on, white background, simple background, beautiful, attractive face' : kind === 'outfit' ? 'solo, full body, standing' : kind === 'room' ? `no humans, scenery, indoors, interior, ${{ wide: 'wide shot', corner: 'from above, high angle', iso: 'isometric, diorama', top: 'from above, top-down', front: 'straight-on, flat composition', window: 'window, backlighting' }[h.settings.roomView] || 'wide shot'}` : kind === 'item' ? 'no humans, still life, simple background, object focus' : peopleN === 2 ? '2people' : peopleN === 1 ? 'solo' : 'no humans';
+        const frame = kind === 'face' ? 'solo, portrait, upper body, looking at viewer, straight-on, white background, simple background, beautiful, attractive face' : kind === 'outfit' ? 'solo, full body, standing' : kind === 'room' ? `no humans, scenery, indoors, interior, ${{ wide: 'wide shot', corner: 'from above, high angle', iso: 'isometric, diorama', top: 'from above, top-down', front: 'straight-on, flat composition', window: 'window, backlighting' }[h.settings.roomView] || 'wide shot'}` : kind === 'item' ? 'no humans, still life, simple background, object focus' : (peopleN === 2 ? '2people' : peopleN === 1 ? 'solo' : 'no humans') + (fullBody ? ', full body' : '');
         fixedText = [frame, kind === 'room' ? h.settings.roomNote : '', S.naiQuality, S.styleMode === 'manual' ? S.styleManual : '', h.settings.style].filter(Boolean).join(', ');
         if (task) task += ' Write the answer as comma-separated Danbooru-style tags in lowercase English (appearance, clothing, pose, setting, lighting), not sentences; at most 60 tags.';
         body = body.replace(/\. /g, ', ').replace(/\.$/, '');
@@ -810,7 +818,7 @@ function startGenerate(o) {
     if (st.jobs.size >= MAX_JOBS) { toast('info', `한 번에 ${MAX_JOBS}장까지만 뽑아요. 조금 기다려 주세요.`); return false; }
     let job;
     try { job = buildJob(h, o); } catch (e) { toast('warning', e.message); return false; }
-    const entry = { id: newId(), created_at: Date.now(), file: null, kind: job.kind, source: 'generated', who: job.who || st.who, gen: { kind: o.kind, item_ids: o.item_ids || [], cast: o.cast, place: o.place, size: o.size, note: o.note || '', base_id: o.base_id, extra: o.extra, entry_id: o.entry_id }, prompt: job.prompt || '', caption: job.caption, item_ids: job.item_ids, status: 'pending', error: null, reference: false, favorite: false };
+    const entry = { id: newId(), created_at: Date.now(), file: null, kind: job.kind, source: 'generated', who: job.who || st.who, gen: { kind: o.kind, item_ids: o.item_ids || [], cast: o.cast, place: o.place, size: o.size, note: o.note || '', base_id: o.base_id, extra: o.extra, entry_id: o.entry_id, wear: o.wear, frame: o.frame }, prompt: job.prompt || '', caption: job.caption, item_ids: job.item_ids, status: 'pending', error: null, reference: false, favorite: false };
     h.album.push(entry);
     st.jobs.add(entry.id);
     save(); render();
@@ -904,43 +912,42 @@ function thumbs(items) {
 
 /* ───────── 화면: 집 ───────── */
 function homeHtml(h, ch) {
-    const roomPic = latest(h, 'room'), outfitPic = latest(h, 'outfit');
+    const roomPic = latest(h, 'room'), pic = latestPeople(h, ch.key);
     const roomBusy = h.album.some(e => e.status === 'pending' && e.kind === 'room');
-    const outfitBusy = h.album.some(e => e.status === 'pending' && e.kind === 'outfit');
+    const picBusy = h.album.some(e => e.status === 'pending' && isPeople(e));
     const room = h.room.filter(here), ward = h.wardrobe.filter(here), books = h.books.filter(here);
     const lr = lastReply(h);
-    const o = todayOutfit(h);
+    const fit = todayOutfit(h), fitNames = fit ? namesOf(h, fit.item_ids) : [];
     const table = h.meals.filter(m => [ch.key, 'both'].includes(whoMeal(m))).sort((a, b) => b.created_at - a.created_at);   // 이 집 주인이 한 일
     const meals = table.filter(m => dayOf(m.created_at) === today());
     const note = h.days.find(d => d.date === today())?.note;
+    // 기준 사진(얼굴) 칸: 항상 보이고, 누르면 기준 사진 창
+    const face = k => { const f = faces(null, k)[0]; return `<span role="button" tabindex="0" class="ah-face ${f ? '' : 'ah-noface'}" data-act="refSheet" title="${esc(whoName(k))}의 기준 사진${f ? '' : ' 넣기'}">${f ? `<img src="${src(f)}" alt="">` : icon('fa-user-plus')}</span>`; };
+    const whoB = (k, nm) => btn('who', `${face(k)}<span class="ah-wn">${esc(nm)}</span>`, `ah-whob ${st.who === k ? 'ah-sel' : ''}`, `data-who="${k}"`);
+    // 맨 위 한 줄: 캐릭터의 한마디(내 집에서는 오늘 메모). 설정에서 끌 수 있다
+    const line = !S.homeLine ? '' : ch.isUser
+        ? `<div role="button" tabindex="0" class="ah-line" data-act="memoToday"><b>오늘 메모</b><span class="${note ? '' : 'ah-none'}">${note ? esc(note) : '오늘 한 줄 남기기'}</span></div>`
+        : `<div class="ah-line" ${lr ? 'role="button" tabindex="0" data-act="remarkView"' : ''}><b>${esc(ch.name)}</b><span class="${lr ? '' : 'ah-none'}">${lr ? esc(lr.x.reply) : S.remark ? '아직 남긴 말이 없어요.' : '한마디는 꺼져 있어요.'}</span></div>`;
     return `
     <div class="ah-hero ${roomPic ? '' : 'ah-bare'}">
         ${roomPic ? `<img loading="lazy" decoding="async" src="${src(roomPic.file)}" alt="방 그림" role="button" data-act="shot" data-id="${roomPic.id}"><div class="ah-shade"></div>` : ''}
-        <div class="ah-who ah-onhero2">${btn('who', esc(curChar().name), `ah-whob ${st.who === 'char' ? 'ah-sel' : ''}`, 'data-who="char"')}${btn('who', esc(whoName('user')), `ah-whob ${st.who === 'user' ? 'ah-sel' : ''}`, 'data-who="user"')}</div>
+        <div class="ah-who ah-onhero2">${whoB('char', curChar().name)}${whoB('user', whoName('user'))}</div>
         <div class="ah-tr">${btn('pic', icon('fa-sliders'), 'ah-round', 'title="방 구도 설정"')}</div>
         <div class="ah-ht"><h1>${esc(ch.name)}의 집</h1><small>${roomPic ? shortDate(roomPic.created_at) + '에 뽑은 방' : '아직 방 그림이 없어요'}</small></div>
         ${roomPic ? btn('regen', `${icon('fa-rotate')} 다시 뽑기`, 'ah-pill ah-heroact', `data-id="${roomPic.id}"`) : btn('gen', '방 그림 뽑기', 'ah-pill ah-heroact', 'data-kind="room"')}
         ${roomBusy ? '<span class="ah-wait">뽑는 중…</span>' : ''}
     </div>
-    <div class="ah-homebody">${startCards(h, ch)}<div class="ah-bento">
-        <div class="ah-w ah-photo ah-tall">
-            ${outfitPic ? `<img loading="lazy" decoding="async" src="${src(outfitPic.file)}" alt="입은 모습" role="button" data-act="shot" data-id="${outfitPic.id}">` : ''}<span class="ah-tag">입은 모습</span>
-            ${btn('gen', '입혀보기', 'ah-pill ah-cta', 'data-kind="outfit"')}
-            ${outfitBusy ? '<span class="ah-wait">뽑는 중…</span>' : ''}
+    <div class="ah-homebody">${line}${startCards(h, ch)}<div class="ah-bento">
+        <div class="ah-w ah-photo ah-span2">
+            ${pic ? `<img loading="lazy" decoding="async" src="${src(pic.file)}" alt="최근 사진" role="button" data-act="shot" data-id="${pic.id}">` : ''}<span class="ah-tag">최근 사진</span>
+            ${btn('gen', '사진 만들기', 'ah-pill ah-cta', 'data-kind="free"')}
+            ${picBusy ? '<span class="ah-wait">뽑는 중…</span>' : ''}
         </div>
-        ${ch.isUser ? `<div role="button" tabindex="0" class="ah-w ah-box ah-tall" data-act="memoToday">
-            <span class="ah-lbl">오늘 메모</span>
-            <div class="ah-q ${note ? (note.length > 90 ? 'ah-q3' : note.length > 45 ? 'ah-q2' : '') : 'ah-none'}">${note ? esc(note) : '오늘 한 줄 남기기'}</div><div class="ah-ft">${dateLabel(today())}</div>
-        </div>` : `<div class="ah-w ah-box ah-tall" ${lr ? 'role="button" tabindex="0" data-act="remarkView"' : ''}>
-            <span class="ah-lbl">${esc(ch.name)}의 한마디</span>
-            ${lr ? `<div class="ah-q ${lr.x.reply.length > 90 ? 'ah-q3' : lr.x.reply.length > 45 ? 'ah-q2' : ''}">${esc(lr.x.reply)}</div><div class="ah-ft">${esc(aboutOf(h, lr.x, lr.coll))}</div>`
-                : `<div class="ah-q ah-none">${S.remark ? '아직 남긴 말이 없어요.' : '한마디는 꺼져 있어요.'}</div><div class="ah-ft"></div>`}
-        </div>`}
-        <div role="button" tabindex="0" class="ah-w ah-box" data-act="page" data-coll="room"><div class="ah-hd">방 <i>${room.length}</i></div>${thumbs(room)}</div>
-        <div role="button" tabindex="0" class="ah-w ah-box" data-act="page" data-coll="wardrobe"><div class="ah-hd">옷장 <i>${ward.length}</i></div>${thumbs(ward)}</div>
-        <div role="button" tabindex="0" class="ah-w ah-box" data-act="page" data-coll="books"><div class="ah-hd">물건 <i>${books.length}</i></div>${thumbs(books)}</div>
-        <div role="button" tabindex="0" class="ah-w ah-box" data-act="goMeal"><div class="ah-hd">최근 한 일 <i>${meals.length ? `오늘 ${meals.length}` : ''}</i></div>
+        <div role="button" tabindex="0" class="ah-w ah-box" data-act="page" data-coll="wardrobe"><div class="ah-hd">옷장 <i>${ward.length}</i></div>${thumbs(ward)}${fitNames.length ? `<div class="ah-fit">오늘 · ${esc(fitNames.join(', '))}</div>` : ''}</div>
+        <div role="button" tabindex="0" class="ah-w ah-box" data-act="goMeal"><div class="ah-hd">한 일 <i>${meals.length ? `오늘 ${meals.length}` : ''}</i></div>
             <div class="ah-names">${table.slice(0, 3).map(m => `<span><em>${TYPES[typeOf(m)][0]}${whoMeal(m) === 'both' ? ' · 같이' : ''}</em> ${esc(m.text || '사진')}</span>`).join('') || '<span><em>오늘 뭐 했는지 남겨 보세요</em></span>'}</div></div>
+        <div role="button" tabindex="0" class="ah-w ah-box" data-act="page" data-coll="books"><div class="ah-hd">물건 <i>${books.length}</i></div>${thumbs(books)}</div>
+        <div role="button" tabindex="0" class="ah-w ah-box" data-act="page" data-coll="room"><div class="ah-hd">방 <i>${room.length}</i></div>${thumbs(room)}</div>
     </div></div>`;
 }
 function pageHtml(h, ch) {
@@ -949,10 +956,10 @@ function pageHtml(h, ch) {
     let body = '';
     if (coll !== 'books') {
         const kind = coll === 'wardrobe' ? 'outfit' : 'room';
-        const done = latest(h, kind), busy = h.album.some(e => e.status === 'pending' && e.kind === kind);
+        const done = kind === 'outfit' ? latestPeople(h, ch.key) : latest(h, kind), busy = h.album.some(e => e.status === 'pending' && (kind === 'outfit' ? isPeople(e) : e.kind === kind));
         body += `<div class="ah-slim">${done ? `<img loading="lazy" decoding="async" src="${src(done.file)}" alt="" role="button" data-act="shot" data-id="${done.id}">` : ''}
-            <span>${busy ? '그림을 뽑는 중…' : done ? `${shortDate(done.created_at)}에 뽑은 ${kind === 'outfit' ? '모습' : '방 그림'}` : kind === 'outfit' ? '아직 입혀 본 적이 없어요.' : '아직 방 그림이 없어요.'}</span>
-            ${kind === 'room' && done ? btn('regen', `${icon('fa-rotate')} 다시 뽑기`, 'ah-pill ah-soft', `data-id="${done.id}"`) : btn('gen', kind === 'outfit' ? '입혀보기' : '방 그림 뽑기', 'ah-pill ah-soft', `data-kind="${kind}"`)}</div>`;
+            <span>${busy ? '그림을 뽑는 중…' : done ? `${shortDate(done.created_at)}에 뽑은 ${kind === 'outfit' ? '사진' : '방 그림'}` : kind === 'outfit' ? '아직 뽑은 사진이 없어요.' : '아직 방 그림이 없어요.'}</span>
+            ${kind === 'room' && done ? btn('regen', `${icon('fa-rotate')} 다시 뽑기`, 'ah-pill ah-soft', `data-id="${done.id}"`) : (kind === 'outfit' ? btn('gen', '사진 만들기', 'ah-pill ah-soft', 'data-kind="free" data-frame="full"') : btn('gen', '방 그림 뽑기', 'ah-pill ah-soft', 'data-kind="room"'))}</div>`;
     }
     if (coll === 'wardrobe') {
         const o = todayOutfit(h);
@@ -1038,33 +1045,39 @@ function diaryHtml(h, ch) {
 
 function startCards(h, ch) {
     const key = houseKey();
+    const step = h.settings.noStart ? 0 : !faces(h).length ? 1 : !h.wardrobe.some(here) ? 2 : !h.album.some(e => isPeople(e) && e.gen?.kind !== 'face' && [ch.key, 'both'].includes(whoOf(e))) ? 3 : 0;
+    const skip = btn('startSkip', '건너뛰기', 'ah-textlink');
     let out = '';
+    if (step === 1) out += `<div class="ah-start"><small>시작 1/3</small><b>기준 사진 넣기</b><span>${esc(ch.name)}의 얼굴 사진을 한 장 넣어 두면 사진을 만들 때 그 얼굴에 맞춰 그려요. 사진이 없으면 시트만 읽고 증명사진처럼 뽑을 수 있어요.</span>
+        <div class="ah-row">${btn('refUpload', `${icon('fa-upload')} 사진 올리기`, 'ah-pill ah-dark', `data-who="${ch.key}"`)}${btn('avatarRef', `${icon('fa-user')} 아바타 쓰기`, 'ah-pill ah-soft', `data-who="${ch.key}"`)}${btn('faceGen', `${icon('fa-wand-magic-sparkles')} 시트 기반으로 만들기`, 'ah-pill ah-soft', `data-who="${ch.key}"`)}</div>${skip}</div>`;
+    else if (step === 2) out += `<div class="ah-start"><small>시작 2/3</small><b>옷 하나 넣기</b><span>옷장에 옷을 넣어 두면 사진을 만들 때 골라서 입힐 수 있어요. 옷 사진이 있으면 그대로 참고해요.</span>
+        <div class="ah-row">${btn('addItem', `${icon('fa-shirt')} 옷 넣기`, 'ah-pill ah-dark', 'data-coll="wardrobe"')}</div>${skip}</div>`;
+    else if (step === 3) out += `<div class="ah-start"><small>시작 3/3</small><b>첫 사진 만들기</b><span>누가 나올지, 무엇을 입고 무엇을 하는지 고르면 한 장을 뽑아요.</span>
+        <div class="ah-row">${btn('gen', `${icon('fa-wand-magic-sparkles')} 사진 만들기`, 'ah-pill ah-dark', 'data-kind="free" data-frame="full"')}</div>${skip}</div>`;
     if (st.seeding.has(key)) out += `<div class="ah-start"><b>${esc(ch.name)}의 집을 둘러보는 중…</b><span>캐릭터 시트를 읽고 원래 있던 가구와 물건을 채우고 있어요.</span></div>`;
-    else if (!h.seeded) out += `<div class="ah-start"><b>아직 빈 집이에요</b><span>${st.seedFailed.has(key) ? '모델이 답하지 못했어요. 연결을 확인하고 다시 해 보세요.' : '캐릭터 시트에 맞게 가구 3개와 물건 3개를 먼저 채울 수 있어요.'}</span>
-        <div class="ah-row">${btn('seed', '원래 있던 것 채우기', 'ah-pill ah-dark')}${btn('seedSkip', '빈 집으로 시작', 'ah-pill ah-soft')}</div></div>`;
-    if (!faces(h).length) out += `<div class="ah-start"><b>기준 사진 넣기</b><span>${esc(ch.name)}의 얼굴 사진을 한 장 넣어 두면, 입은 모습을 뽑을 때 그 얼굴에 맞춰 그려요.</span>
-        <div class="ah-row">${btn('refUpload', `${icon('fa-upload')} 사진 올리기`, 'ah-pill ah-dark', `data-who="${ch.key}"`)}${btn('avatarRef', `${icon('fa-user')} 아바타 쓰기`, 'ah-pill ah-soft', `data-who="${ch.key}"`)}</div></div>`;
+    else if (!h.seeded && !step) out += `<div class="ah-start"><b>방과 물건이 비어 있어요</b><span>${st.seedFailed.has(key) ? '모델이 답하지 못했어요. 연결을 확인하고 다시 해 보세요.' : '캐릭터 시트에 맞게 가구 3개와 물건 3개를 먼저 채울 수 있어요. 사진의 배경과 소품으로 쓰여요.'}</span>
+        <div class="ah-row">${btn('seed', '원래 있던 것 채우기', 'ah-pill ah-dark')}${btn('seedSkip', '빈 채로 두기', 'ah-pill ah-soft')}</div></div>`;
     return out;
 }
 
 /* ───────── 화면: 앨범 ───────── */
 function albumHtml(h) {
-    const filters = { all: '전체', fav: '즐겨찾기', outfit: '입은 모습', room: '방', item: '물건', free: '그냥 뽑은 것', upload: '올린 사진', ref: '기준 사진' };
+    const filters = { all: '전체', fav: '즐겨찾기', people: '인물 사진', parts: '재료 그림', upload: '올린 사진', ref: '기준 사진' };
     const f = st.filter, w = st.albumWho;
-    const list = h.album.filter(e => (w === 'all' || whoOf(e) === w) && (f === 'all' || (f === 'fav' ? e.favorite : f === 'ref' ? e.reference : e.kind === f))).sort((a, b) => b.created_at - a.created_at);
+    const list = h.album.filter(e => (w === 'all' || whoOf(e) === w) && (f === 'all' || (f === 'fav' ? e.favorite : f === 'ref' ? e.reference : f === 'people' ? isPeople(e) : f === 'parts' ? (e.kind !== 'upload' && !isPeople(e)) : e.kind === f))).sort((a, b) => b.created_at - a.created_at);
     const shape = e => e.kind === 'room' ? 'ah-hw' : e.kind === 'item' ? 'ah-hs' : '';
-    return `<div class="ah-sub"><b>앨범</b>${btn('gen', '그림 뽑기', 'ah-pill', 'data-kind="free"')}${btn('upload', '사진 올리기', 'ah-pill')}</div>
+    return `<div class="ah-sub"><b>앨범</b>${btn('gen', '사진 만들기', 'ah-pill', 'data-kind="free"')}${btn('upload', '사진 올리기', 'ah-pill')}</div>
     <div class="ah-who ah-who4">${[['all', '전체'], ['char', whoName('char')], ['user', whoName('user')], ['both', '같이']].map(([k, v]) => btn('albumWho', esc(v), `ah-whob ${k === w ? 'ah-sel' : ''}`, `data-val="${k}"`)).join('')}</div>
     <div class="ah-filters">${Object.entries(filters).map(([k, v]) => btn('filter', v, `ah-fchip ${k === f ? 'ah-sel' : ''}`, `data-f="${k}"`)).join('')}</div>
     ${list.length ? `<div class="ah-album">${list.map(e => `<div role="button" tabindex="0" class="ah-shot" data-act="shot" data-id="${e.id}">
         ${e.status === 'done' && e.file ? `<img loading="lazy" decoding="async" src="${src(e.file)}" alt="${esc(e.caption)}">` : `<div class="ah-hold ${shape(e)}"></div>`}
         ${e.status === 'pending' ? '<span class="ah-wait">뽑는 중…</span>' : ''}
         ${e.reference ? '<span class="ah-tag">기준</span>' : whoOf(e) === 'both' ? '<span class="ah-tag">같이</span>' : ''}${e.favorite ? '<span class="ah-fav">★</span>' : ''}</div>`).join('')}</div>`
-        : `<div class="ah-empty">${f === 'ref' ? '기준 사진이 없어요.<br>+ 버튼의 "기준 사진"에서 넣으면 얼굴이 유지돼요.' : f === 'fav' ? '즐겨찾기한 게 없어요.' : w === 'both' ? '같이 찍은 사진이 아직 없어요.<br>그림 뽑기에서 "둘 다"를 고르면 여기 모여요.' : '아직 한 장도 없어요.<br>뽑은 그림과 올린 사진이 여기 모여요.'}</div>`}`;
+        : `<div class="ah-empty">${f === 'ref' ? '기준 사진이 없어요.<br>집 화면 맨 위의 얼굴 칸을 눌러 넣으면 얼굴이 유지돼요.' : f === 'fav' ? '즐겨찾기한 게 없어요.' : w === 'both' ? '같이 찍은 사진이 아직 없어요.<br>사진 만들기에서 "둘 다"를 고르면 여기 모여요.' : '아직 한 장도 없어요.<br>뽑은 그림과 올린 사진이 여기 모여요.'}</div>`}`;
 }
 
 /* ───────── 화면: 설정 ───────── */
-const BOOL_KEYS = new Set(['quickButton', 'compatEdits', 'autoSeed', 'writer', 'writerChat', 'remark', 'inject', 'roomKeep']);
+const BOOL_KEYS = new Set(['homeLine', 'quickButton', 'compatEdits', 'autoSeed', 'writer', 'writerChat', 'remark', 'inject', 'roomKeep']);
 function setHtml(h, ch) {
     const chips = (scope, key, opts, cur) => `<div class="ah-chips">${opts.map(([v, l]) => btn('setChip', esc(l), `ah-chip ${String(cur) === String(v) ? 'ah-sel' : ''}`, `data-scope="${scope}" data-key="${key}" data-val="${esc(v)}"`)).join('')}</div>`;
     const inp = (scope, key, v, ph = '', type = 'text') => `<input class="ah-in" type="${type}" data-scope="${scope}" data-key="${key}" value="${esc(v)}" placeholder="${esc(ph)}" autocomplete="off" autocapitalize="off" spellcheck="false">`;
@@ -1118,7 +1131,7 @@ function setHtml(h, ch) {
         ${S.writer ? `<span class="ah-lbl2">최근 대화 6개</span>${onoff('writerChat', '같이 읽기', '안 읽기')}` : ''}
         <div class="ah-dim">보내는 순서: 고정 프롬프트(시점) → 화질 → 그림체 → 묘사. 기본 그림체로 사람을 그릴 때는 기본 문장이 앞뒤를 감싸요. 뽑기 전에 "프롬프트 보기 · 고치기"로 한 장씩 고칠 수도 있어요.</div>
         <label>고정: 화질 · 공통${ta('fx', 'quality', S.fixed.quality, '', 3)}</label>
-        <label>고정: 입은 모습의 시점${ta('fx', 'outfit', S.fixed.outfit, '', 3)}</label>
+        <label>고정: 전신 사진의 시점${ta('fx', 'outfit', S.fixed.outfit, '', 3)}</label>
         <label>고정: 물건 그림의 시점${ta('fx', 'item', S.fixed.item, '', 3)}</label>
         <label>고정: 시트 기반 기준 얼굴 (증명사진)${ta('fx', 'face', S.fixed.face, '', 4)}</label>
         <div class="ah-row">${btn('fixedReset', '고정 프롬프트를 기본값으로', 'ah-pill ah-soft')}</div>
@@ -1151,6 +1164,7 @@ function setHtml(h, ch) {
         <div class="ah-dim">사진은 실리태번을 돌리는 기기(컴퓨터, 서버, 터멕스를 돌리는 폰)의 <b>data/사용자/user/images/AtHome-${esc(ch.name)}/</b> 에 저장돼요. 기록(글)은 실리태번 설정 파일에 들어갑니다. 이 집의 사진 ${h.album.filter(e => e.file).length}장.</div>
     </div>
     <div class="ah-setcard"><h4>화면</h4>
+        <span class="ah-lbl2">집 화면 맨 위의 한마디 줄 (내 집에서는 오늘 메모)</span>${onoff('homeLine', '보이기', '숨기기')}
         <span class="ah-lbl2">채팅 입력창의 바로가기 버튼</span>${onoff('quickButton', '보이기', '숨기기')}
         <span class="ah-lbl2">색</span>${chips('s', 'theme', [['auto', '실리태번 테마에 맞춤'], ['light', '밝게'], ['dark', '어둡게']], S.theme)}
         <div class="ah-dim">At Home v${VERSION}</div>
@@ -1253,20 +1267,6 @@ async function confirmAsk(msg, ok = '지우기') {
     return (await c.callGenericPopup(msg, c.POPUP_TYPE.CONFIRM, '', { okButton: ok, cancelButton: '취소' })) === c.POPUP_RESULT.AFFIRMATIVE;
 }
 
-function addSheetHtml() {
-    const q = (act, label, sub, attr = '', cls = '') => `<div role="button" tabindex="0" class="ah-qa-b ${cls}" data-act="${act}" ${attr}><b>${label}</b><span>${sub}</span></div>`;
-    const n = { char: faces(null, 'char').length, user: faces(null, 'user').length };
-    return `<h3>넣기</h3><div class="ah-qa">
-        ${q('refSheet', '기준 사진', n.char + n.user ? `얼굴을 맞춰 그릴 사진 · ${esc(whoName('char'))} ${n.char}장 · ${esc(whoName('user'))} ${n.user}장` : '얼굴을 맞춰 그릴 사진부터 넣어요', '', 'ah-qwide')}
-        ${q('addItem', '옷', '옷장에 넣기', 'data-coll="wardrobe"')}
-        ${q('addItem', '가구', '방에 들이기', 'data-coll="room"')}
-        ${q('addItem', '물건', '책, 잡화, 소지품', 'data-coll="books"')}
-        ${q('goMeal', '오늘 한 일', '먹은 것, 데이트, 쇼핑 등')}
-        ${q('gen', '그림 뽑기', '캐릭터, 나, 또는 둘이 같이', 'data-kind="free"', 'ah-qwide')}
-        ${q('upload', '사진 올리기', '앨범에 그냥 사진')}
-        ${q('addDate', '기념일', '달력에 표시만')}</div>
-        <div class="ah-dim">옷·가구·물건은 지금 보고 있는 집(${esc(subj().name)}의 집)에 들어가요.</div>`;
-}
 function refSheetHtml() {
     const row = key => { const n = faces(null, key).length; return `<div class="ah-setcard"><h4>${esc(whoName(key))}</h4><div class="ah-dim">${n ? `지금 ${n}장 (최대 4장까지 씀)` : '아직 없어요'}</div>
         <div class="ah-row ah-wrap">${btn('refUpload', `${icon('fa-upload')} 사진 올리기`, 'ah-pill ah-dark', `data-who="${key}"`)}${btn('avatarRef', `${icon('fa-user')} 아바타 쓰기`, 'ah-pill ah-soft', `data-who="${key}"`)}${btn('faceGen', `${icon('fa-wand-magic-sparkles')} 시트 기반으로 만들기`, 'ah-pill ah-soft', `data-who="${key}"`)}</div></div>`; };
@@ -1342,17 +1342,31 @@ function genFormHtml(h, kind, id) {
     } else if (kind === 'edit') {
         body = `<label>무엇을 바꿀까요<textarea class="ah-in" name="note" rows="2" placeholder="나머지는 그대로 두고 바꿀 것만"></textarea></label>`;
     } else {
-        const pre = st.genPreset;
-        body = `${pre ? `<div class="ah-dim">일기에 남긴 내용으로 그려요.${pre.extra ? (refsOk() ? ' 붙인 사진을 참고로 같이 보내요.' : ' 이 API로는 붙인 사진을 보내지 못해요.') : ''} 뽑은 그림은 그 기록에 붙어요.</div>` : ''}<label>어떤 그림<textarea class="ah-in" name="note" rows="3" placeholder="그리고 싶은 장면">${esc(pre?.note)}</textarea></label>
-            <span class="ah-lbl">모양</span>${chipsHtml('size', Object.entries(FREE_SIZES).map(([k, v]) => [k, v[0]]), '1024x1024')}
-            <span class="ah-lbl">누가 나오나</span>${chipsHtml('cast', [['char', whoName('char')], ['user', whoName('user')], ['both', '둘 다'], ['none', '사람 없이']], st.genPreset?.cast || st.who)}
-            <div class="ah-dim">기준 사진: ${esc(whoName('char'))} ${faces(null, 'char').length}장 · ${esc(whoName('user'))} ${faces(null, 'user').length}장. 없는 쪽은 글 묘사로만 그려요. 오늘 차림을 골라 뒀으면 그 옷을 입혀요.</div>
+        const pre = st.genPreset || {};
+        const cast0 = pre.cast || st.who;
+        const inCast = (k, c) => c === 'both' || c === k;
+        const wearRow = k => {
+            const hh = peekHouse(k); const items = hh ? hh.wardrobe.filter(here) : [];
+            const sel = hh ? (todayOutfit(hh)?.item_ids || []) : [];
+            return `<div data-for="${k}" class="${inCast(k, cast0) ? '' : 'ah-gone'}"><span class="ah-lbl">${esc(whoName(k))}의 옷${sel.length ? ' (오늘 차림이 골라져 있어요)' : ''}</span>
+                ${items.length ? chipsHtml('wear_' + k, items.map(it => [it.id, it.name + (it.image ? ' ●' : '')]), sel, true) : '<div class="ah-dim">옷장이 비어 있어요. 시트에 적힌 차림으로 그려요.</div>'}</div>`;
+        };
+        const thingRows = ['char', 'user'].map(k => { const hh = peekHouse(k); return [k, hh ? [...hh.books, ...hh.room].filter(here) : []]; }).filter(r => r[1].length);
+        const recent = [...h.meals].sort((a, b) => b.created_at - a.created_at).slice(0, 4);
+        body = `<span class="ah-lbl">누가</span>${chipsHtml('cast', [['char', whoName('char')], ['user', whoName('user')], ['both', '둘 다'], ['none', '사람 없이']], cast0)}
+            <div class="ah-dim">기준 사진: ${esc(whoName('char'))} ${faces(null, 'char').length}장 · ${esc(whoName('user'))} ${faces(null, 'user').length}장. 없는 쪽은 글 묘사로만 그려요.</div>
+            ${wearRow('char')}${wearRow('user')}
+            <label>한 일 · 장면 (사람이 나오면 비워도 됨)<textarea class="ah-in" name="note" rows="3" placeholder="창가에서 차를 마신다">${esc(pre.note)}</textarea></label>
+            ${recent.length ? `<div class="ah-tchips">${recent.map(m => btn('pickEntry', esc(clip(m.text, 16) || TYPES[typeOf(m)][0]), `ah-link ${pre.id === m.id ? 'ah-sel' : ''}`, `data-id="${m.id}" title="일기에 남긴 기록으로 채우기"`)).join('')}</div>` : ''}
+            <div class="ah-dim ah-entrynote ${pre.id ? '' : 'ah-gone'}">일기에 남긴 기록으로 그려요. 붙인 사진이 있으면 ${refsOk() ? '참고로 같이 보내고' : '이 API로는 보내지 못하고'}, 뽑은 사진은 그 기록에 붙어요.</div>
+            ${thingRows.map(([k, list]) => `<span class="ah-lbl">${esc(whoName(k))}의 물건·가구 (●는 사진을 참고로 보냄)</span>${chipsHtml('items', list.map(it => [it.id, it.name + (it.image ? ' ●' : '')]), [], true)}`).join('')}
             <span class="ah-lbl">어디서</span>${chipsHtml('place', [['', '적은 대로'], ['char', `${whoName('char')}의 집`], ['user', `${whoName('user')}의 집`]], '')}
-            ${allHere(h).length ? `<span class="ah-lbl">그림에 넣을 것 (사진이 있으면 참고로 보냄)</span>${chipsHtml('items', allHere(h).map(it => [it.id, it.name + (it.image ? ' ●' : '')]), [], true)}` : ''}`;
+            <span class="ah-lbl">모양</span>${chipsHtml('size', Object.entries(FREE_SIZES).map(([k, v]) => [k, v[0]]), cast0 === 'both' ? '1024x1024' : '1024x1536')}
+            ${chipsHtml('frame', [['', '구도는 알아서'], ['full', '전신 (옷이 다 보이게)']], pre.frame || '')}`;
     }
-    const titles = { outfit: '입은 모습 뽑기', room: '방 그림 뽑기', item: '물건 그림 뽑기', edit: '고쳐 뽑기', free: '그림 뽑기' };
+    const titles = { outfit: '입은 모습 뽑기', room: '방 그림 뽑기', item: '물건 그림 뽑기', edit: '고쳐 뽑기', free: '사진 만들기' };
     return `<h3>${titles[kind]}</h3>${body}
-        ${kind === 'outfit' && !fc ? '<div class="ah-dim">+ 버튼의 "기준 사진"에 얼굴 사진을 넣어 두면 얼굴을 맞춰 그려요.</div>' : ''}
+        
         <details class="ah-past"><summary data-act="dry" data-kind="${kind}" data-id="${id || ''}">프롬프트 보기 · 고치기</summary><textarea class="ah-in" name="prompt" rows="6" placeholder="열면 지금 내용으로 프롬프트를 만들어 보여 줘요. 여기 적힌 글은 그대로 보냅니다."></textarea></details>
         <div class="ah-dim">${S.writer && kind !== 'edit' ? '고정 프롬프트(시점·화질) 뒤에, 모델이 캐릭터 시트를 읽고 쓴 묘사를 붙여서 보내요. ' : ''}${esc(provider)} · 누를 때마다 API 요금이 나가요.${refsOk() ? '' : ' 이 API로는 참고 사진을 보내지 않고 글로만 그려요.'}${hasKey ? '' : ' <b>API 키가 아직 없어요 (아래 설정 탭).</b>'}</div>
         ${btn('runGen', `${icon('fa-wand-magic-sparkles')} 뽑기`, 'ah-yes ah-wide', `data-kind="${kind}" data-id="${id || ''}"`)}`;
@@ -1361,7 +1375,7 @@ function regenOptions(e) {
     const g = e.gen || { kind: ['outfit', 'room', 'item'].includes(e.kind) ? e.kind : 'free', item_ids: e.item_ids || [], note: e.caption || '' };
     const o = { ...g, fresh: true };
     delete o.base_id;                                   // 고쳐 뽑은 그림도 다시 뽑을 때는 바탕 그림을 쓰지 않는다
-    if (o.kind === 'free' && !o.note) o.note = e.caption || 'the same scene';
+    if (o.kind === 'free' && !o.note && !['char', 'user', 'both'].includes(o.cast)) o.note = e.caption || 'the same scene';
     delete o.entry_id;
     return o;
 }
@@ -1411,6 +1425,7 @@ async function act(name, el, fromSheet = false) {
         const g = el.parentElement;
         if (g.dataset.multi) el.classList.toggle('ah-sel');
         else g.querySelectorAll('.ah-chip').forEach(x => x.classList.toggle('ah-sel', x === el));
+        if (g.dataset.group === 'cast') g.parentElement.querySelectorAll('[data-for]').forEach(x => x.classList.toggle('ah-gone', !(d.val === 'both' || d.val === x.dataset.for)));   // 나오는 사람의 옷만 보인다
         return;
     }
     if (name === 'close') { mainPopup?.complete(ctx().POPUP_RESULT.AFFIRMATIVE); return; }
@@ -1431,7 +1446,7 @@ async function act(name, el, fromSheet = false) {
         case 'date': st.date = d.date; break;
         case 'day': st.date = shiftDate(st.date, Number(d.n)); break;
         case 'month': { const [y, m] = st.date.split('-').map(Number); st.date = dayOf(new Date(y, m - 1 + Number(d.n), 1).getTime()); break; }
-        case 'add': openSheet(addSheetHtml()); return;
+        case 'startSkip': h.settings.noStart = true; save(); break;
         case 'goMeal': closeSheet(); st.tab = 'diary'; st.page = null; st.date = today(); render(); setTimeout(() => $root.find('#ah_meal').trigger('focus'), 60); return;
         case 'mealPhoto': { if (formPhoto) formPhoto = null; else formPhoto = await pickPhoto(); keepMeal(); return; }
         case 'mealType': st.mealType = d.val; keepMeal(); return;
@@ -1585,7 +1600,16 @@ async function act(name, el, fromSheet = false) {
         case 'outfit': openSheet(outfitFormHtml(h)); return;
         case 'item': openSheet(itemSheetHtml(h, d.id), ['item', d.id]); return;
         case 'shot': if (d.id) openSheet(shotSheetHtml(h, d.id), ['shot', d.id]); return;
-        case 'gen': st.genPreset = null; openSheet(genFormHtml(h, d.kind, d.id)); return;
+        case 'pickEntry': {
+            const m = h.meals.find(x => x.id === d.id); if (!m || !sheet) return;
+            st.genPreset = { ...(st.genPreset || {}), id: m.id, extra: m.photo || m.ref || null };
+            const ta = sheet.el.querySelector('[name="note"]'); if (ta) ta.value = m.text || '';
+            sheet.el.querySelector(`[data-group="cast"] [data-val="${whoMeal(m)}"]`)?.click();
+            sheet.el.querySelectorAll('[data-act="pickEntry"]').forEach(x => x.classList.toggle('ah-sel', x === el));
+            sheet.el.querySelector('.ah-entrynote')?.classList.remove('ah-gone');
+            return;
+        }
+        case 'gen': st.genPreset = d.frame ? { frame: d.frame } : null; openSheet(genFormHtml(h, d.kind, d.id)); return;
         case 'genEntry': { const m = h.meals.find(x => x.id === d.id); if (!m) return; st.genPreset = { id: m.id, note: m.text, cast: whoMeal(m), extra: m.photo || m.ref || null }; openSheet(genFormHtml(h, 'free')); return; }
         case 'faceGen': {
             const w = d.who === 'user' ? 'user' : 'char';
@@ -1724,7 +1748,7 @@ function genOptions(kind, id, dry) {
     if (kind === 'outfit') o.item_ids = chipVals('items');
     if (kind === 'item') o.item_ids = [id];
     if (kind === 'edit') { o.base_id = id; if (dry && !o.note) o.note = '…'; }
-    if (kind === 'free') { o.size = chipVals('size')[0]; o.cast = chipVals('cast')[0] || 'none'; o.place = chipVals('place')[0] || ''; o.item_ids = chipVals('items'); if (st.genPreset) { o.extra = st.genPreset.extra || undefined; o.entry_id = st.genPreset.id; } }
+    if (kind === 'free') { o.size = chipVals('size')[0]; o.cast = chipVals('cast')[0] || 'none'; o.place = chipVals('place')[0] || ''; o.item_ids = chipVals('items'); o.frame = chipVals('frame')[0] || ''; if (sheet?.el.querySelector('[data-group="cast"]')) o.wear = { char: chipVals('wear_char'), user: chipVals('wear_user') }; if (st.genPreset) { o.extra = st.genPreset.extra || undefined; o.entry_id = st.genPreset.id; } }
     return o;
 }
 function wire(el) {
@@ -1763,7 +1787,7 @@ function buildRoot() {
     el.id = 'athome';
     el.className = 'ah-root';
     el.innerHTML = `${btn('close', '×', 'ah-round ah-x', 'title="닫기"')}<div class="ah-main"></div>
-        <div class="ah-nav"><div class="ah-tabs">${btn('tab', '집', '', 'data-tab="home"')}${btn('tab', '일기', '', 'data-tab="diary"')}${btn('tab', '앨범', '', 'data-tab="album"')}${btn('tab', '설정', '', 'data-tab="set"')}</div>${btn('add', '+', 'ah-fab', 'title="넣기"')}</div>`;
+        <div class="ah-nav"><div class="ah-tabs">${btn('tab', '집', '', 'data-tab="home"')}${btn('tab', '일기', '', 'data-tab="diary"')}${btn('tab', '앨범', '', 'data-tab="album"')}${btn('tab', '설정', '', 'data-tab="set"')}</div>${btn('gen', icon('fa-wand-magic-sparkles'), 'ah-fab', 'data-kind="free" title="사진 만들기"')}</div>`;
     wire(el);
     $root = $(el);
 }
