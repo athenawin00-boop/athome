@@ -2,7 +2,7 @@
  * 게임이 아니다: 게이지·레벨·알림·재촉이 없다. 그림은 "뽑기"를 누를 때만 만든다. */
 
 const MODULE = 'at_home';
-const VERSION = '0.7.1';
+const VERSION = '0.8.0';
 const PROMPT_KEY = 'at_home_state';
 const MAX_JOBS = 2;
 const ctx = () => SillyTavern.getContext();
@@ -72,8 +72,8 @@ const VIEWS = {
 const ROOM_SIZES = { '1536x1024': ['가로', '3:2'], '1024x1536': ['세로', '2:3'], '1024x1024': ['정사각', '1:1'] };
 const COLLS = {
     room: { title: '방', icon: 'fa-couch', add: '방에 들이기', cats: ['가구', '가전', '소품', '주방', '기타'], en: 'Room' },
-    wardrobe: { title: '옷장', icon: 'fa-shirt', add: '옷 넣어 주기', cats: ['겉옷', '상의', '하의', '신발', '기타'], en: 'Wardrobe' },
-    books: { title: '물건', icon: 'fa-box-open', add: '물건 넣어 주기', cats: ['책', '잡화', '전자기기', '취미', '먹을 것', '기타'], en: 'Belongings' },   // 키 이름은 예전 '책장' 때 그대로
+    wardrobe: { title: '옷장', icon: 'fa-shirt', add: '옷 넣기', cats: ['겉옷', '상의', '하의', '신발', '기타'], en: 'Wardrobe' },
+    books: { title: '물건', icon: 'fa-box-open', add: '물건 넣기', cats: ['책', '잡화', '전자기기', '취미', '먹을 것', '기타'], en: 'Belongings' },   // 키 이름은 예전 '책장' 때 그대로
 };
 const KINDS = { outfit: '입은 모습', room: '방', item: '물건', free: '자유', upload: '올린 사진' };
 const SIZES = { outfit: ['1024x1536', '2:3'], room: ['1536x1024', '3:2'], item: ['1024x1024', '1:1'], free: ['1024x1024', '1:1'] };
@@ -84,7 +84,7 @@ let S = null;          // 설정
 let $root = null;      // 메인 화면
 let mainPopup = null;
 let sheet = null;      // 열려 있는 시트 { el, popup }
-const st = { who: 'char', seeding: new Set(), seedFailed: new Set(), customModel: false, force: false, together: false, tab: 'home', page: null, date: today(), filter: 'all', cal: false, jobs: new Set(), busy: new Set() };
+const st = { who: 'char', albumWho: 'all', mealWho: null, seeding: new Set(), seedFailed: new Set(), customModel: false, force: false, together: false, tab: 'home', page: null, date: today(), filter: 'all', cal: false, jobs: new Set(), busy: new Set() };
 
 /* ───────── 작은 도구 ───────── */
 function pad(n) { return String(n).padStart(2, '0'); }
@@ -129,16 +129,16 @@ let personaAvatar = '';   // 지금 페르소나의 아바타 파일 이름(집�
 async function readPersona() {
     try { personaAvatar = (await import('/scripts/personas.js')).user_avatar || ''; } catch { personaAvatar = ''; }
 }
-/** 지금 보고 있는 집의 주인: 캐릭터 또는 나(페르소나) */
-function subj() {
-    const ch = curChar();
-    if (!ch) return null;
-    if (st.who === 'user') {
-        const name = ctx().name1 || 'User';
-        return { name, avatar: 'persona:' + (personaAvatar || name), isUser: true, token: '{{user}}' };
-    }
-    return { name: ch.name, avatar: ch.avatar, isUser: false, token: '{{char}}' };
+// 일기와 앨범(밥·사진·메모·기념일)은 캐릭터 쪽에 한 권만 둔다. 옷장·방·물건·차림·설정은 집마다 따로
+const BOOK_KEYS = new Set(['meals', 'album', 'days', 'dates']);
+function charWho() { const ch = curChar(); return ch ? { name: ch.name, avatar: ch.avatar, isUser: false, token: '{{char}}', key: 'char' } : null; }
+function userWho() {
+    if (!curChar()) return null;
+    const name = ctx().name1 || 'User';
+    return { name, avatar: 'persona:' + (personaAvatar || name), isUser: true, token: '{{user}}', key: 'user' };
 }
+/** 지금 집 탭에서 보고 있는 집의 주인: 캐릭터 또는 나(페르소나) */
+function subj() { return st.who === 'user' ? userWho() : charWho(); }
 function houseKey() { return subj()?.avatar || null; }
 function prepHouse(h, who) {
     const d = newHouse();
@@ -148,16 +148,42 @@ function prepHouse(h, who) {
     if (h.seeded === undefined) h.seeded = !!(h.room.length || h.wardrobe.length || h.books.length);   // 예전 집은 다시 채우지 않는다
     return h;
 }
-function house() {
-    const who = subj();
+function rawHouse(who) {
     if (!who) return null;
     if (!S.houses[who.avatar]) S.houses[who.avatar] = newHouse();
     return prepHouse(S.houses[who.avatar], who);
 }
+/** 있으면 돌려주고 없으면 만들지 않는다 */
+function peekHouse(key) { const w = key === 'user' ? userWho() : charWho(); return w && S.houses[w.avatar] ? prepHouse(S.houses[w.avatar], w) : null; }
+/** 지금 보는 집. 내 집일 때도 일기·앨범은 캐릭터 쪽 한 권을 가리킨다 */
+function house() {
+    const who = subj();
+    if (!who) return null;
+    const raw = rawHouse(who);
+    if (!who.isUser) return raw;
+    const book = rawHouse(charWho());
+    return new Proxy(raw, { get: (t, k) => BOOK_KEYS.has(k) ? book[k] : t[k], set: (t, k, v) => { (BOOK_KEYS.has(k) ? book : t)[k] = v; return true; } });
+}
+function whoOf(e) { return e.who || 'char'; }
+function whoMeal(m) { return m.who || (m.together ? 'both' : 'char'); }
+function whoName(k) { return k === 'both' ? '같이' : k === 'user' ? '나' : (curChar()?.name || '캐릭터'); }
+/** v0.7에서 내 집에 따로 남긴 일기·앨범을 지금 캐릭터의 한 권으로 옮긴다(한 번) */
+function migratePersona() {
+    const w = userWho(); const c = charWho();
+    const pu = w && S.houses[w.avatar];
+    if (!pu || !c || !['meals', 'album', 'days', 'dates'].some(k => pu[k]?.length)) return;
+    const book = rawHouse(c);
+    for (const m of pu.meals || []) book.meals.push({ ...m, who: m.together ? 'both' : 'user' });
+    for (const e of pu.album || []) book.album.push({ ...e, who: 'user' });
+    for (const d of pu.days || []) { const r = book.days.find(x => x.date === d.date); if (!r) book.days.push({ date: d.date, note: d.note || '', char: '' }); else if (d.note && !r.note) r.note = d.note; }
+    for (const d of pu.dates || []) book.dates.push(d);
+    pu.meals = []; pu.album = []; pu.days = []; pu.dates = [];
+    ctx().saveSettingsDebounced();
+}
 function hasStuff(h) { return !!(h && (h.room.length || h.wardrobe.length || h.books.length || h.meals.length || h.album.length || h.days.length || h.outfits.length || h.dates.length)); }
 /** 지금 집을 아카이브에 한 벌 넣는다 */
 function archiveNow(name) {
-    const h = house(); const who = subj();
+    const who = subj(); const h = rawHouse(who);
     if (!h || !who || !hasStuff(h)) return null;
     const d = new Date();
     const entry = { id: newId(), name: name || `${d.getMonth() + 1}월 ${d.getDate()}일 ${pad(d.getHours())}:${pad(d.getMinutes())}의 집`, owner: who.avatar, ownerName: who.name, saved_at: Date.now(), house: structuredClone(h) };
@@ -166,18 +192,25 @@ function archiveNow(name) {
 }
 function folder() { const w = subj(); return 'AtHome-' + ((w?.isUser ? 'me-' : '') + (w?.name || 'char')).replace(/[\\/:*?"<>|]/g, '_'); }
 const here = it => !it.removed_at;
-function findItem(h, id) {
-    for (const coll of Object.keys(COLLS)) { const it = h[coll].find(x => x.id === id); if (it) return { it, coll }; }
+/** 물건 찾기: 지금 집을 먼저 보고, 없으면 다른 쪽 집도 본다(일기·앨범은 두 집의 물건을 같이 다룬다) */
+function findItem(_h, id) {
+    for (const key of [st.who, st.who === 'user' ? 'char' : 'user']) {
+        const hh = peekHouse(key);
+        if (!hh) continue;
+        for (const coll of Object.keys(COLLS)) { const it = hh[coll].find(x => x.id === id); if (it) return { it, coll, house: hh, owner: key }; }
+    }
     return null;
 }
 function allHere(h) { return [...h.wardrobe, ...h.room, ...h.books].filter(here); }
 function todayOutfit(h, d = today()) { return h.outfits.find(o => o.date === d) || null; }
 function namesOf(h, ids) { return (ids || []).map(id => findItem(h, id)?.it?.name).filter(Boolean); }
-function latest(h, kind) {
-    return h.album.filter(e => e.kind === kind && e.status === 'done' && e.file).sort((a, b) => b.created_at - a.created_at)[0] || null;
+function latest(h, kind, key = st.who) {
+    return h.album.filter(e => e.kind === kind && whoOf(e) === key && e.status === 'done' && e.file).sort((a, b) => b.created_at - a.created_at)[0] || null;
 }
-function faces(h) {
-    return h.album.filter(e => e.reference && e.status === 'done' && e.file).sort((a, b) => b.created_at - a.created_at).slice(0, 4).map(e => e.file);
+/** 기준 사진: 누구 얼굴인지로 가른다 */
+function faces(_h, key = st.who) {
+    const book = peekHouse('char');
+    return (book?.album || []).filter(e => e.reference && whoOf(e) === key && e.status === 'done' && e.file).sort((a, b) => b.created_at - a.created_at).slice(0, 4).map(e => e.file);
 }
 const KIND_EN = { outfit: 'outfit picture', room: 'room view', item: 'object picture', free: 'scene', upload: 'photo' };
 /** 사진에 붙은 태그: 직접 적은 것이 있으면 그것, 없으면 들어간 물건 이름에서 만든다 */
@@ -185,7 +218,7 @@ function tagsOf(h, e) { return Array.isArray(e.tags) ? e.tags : namesOf(h, e.ite
 /** AI가 읽는 한 줄: 무슨 사진인지 */
 function tagLine(h, e) {
     const t = tagsOf(h, e);
-    return `[${KIND_EN[e.kind] || 'picture'}${e.reference ? ', face reference' : ''}${e.favorite ? ', favourite' : ''}] ${e.caption || ''}${t.length ? ` | tags: ${t.join(', ')}` : ''}${e.desc ? ` | ${clip(e.desc, 200)}` : ''}`.trim();
+    return `[${KIND_EN[e.kind] || 'picture'}, ${whoOf(e) === 'both' ? '{{char}} and {{user}} together' : whoOf(e) === 'user' ? '{{user}}' : '{{char}}'}${e.reference ? ', face reference' : ''}${e.favorite ? ', favourite' : ''}] ${e.caption || ''}${t.length ? ` | tags: ${t.join(', ')}` : ''}${e.desc ? ` | ${clip(e.desc, 200)}` : ''}`.trim();
 }
 function albumText(h, n = 5) {
     const list = h.album.filter(e => e.status === 'done' && e.file).sort((a, b) => b.created_at - a.created_at).slice(0, n);
@@ -316,13 +349,13 @@ async function sheetOfChar() {
 }
 function langLine() { return S.remarkLang === 'en' ? 'Write in English.' : 'Write in Korean.'; }
 async function askRemark(coll, id) {
-    if (!S.remark || st.who === 'user') return;   // 내 집에는 한마디가 없다
-    const h = house(); const ch = subj();
+    if (!S.remark || (st.who === 'user' && coll !== 'meals')) return;   // 내 집의 물건에는 한마디가 없다. 한 끼는 일기라서 남긴다
+    const h = house(); const ch = charWho();
     if (!h || !ch) return;
     const x = h[coll].find(v => v.id === id);
     if (!x) return;
     let event;
-    if (coll === 'meals') event = `{{user}} ${x.together ? 'had this meal together with you at your place' : 'left this meal for you at your place'}: ${x.text || '(a photo of a meal, no description)'}`;
+    if (coll === 'meals') event = `${{ both: 'You and {{user}} ate this together today', user: '{{user}} wrote in your shared diary what they ate today, on their own', char: 'This is what you ate today, noted in the diary you share with {{user}}' }[whoMeal(x)]}: ${x.text || '(a photo of a meal, no description)'}`;
     else if (coll === 'outfits') event = `Today you are wearing what {{user}} picked out from your wardrobe: ${namesOf(h, x.item_ids).join(', ')}${x.note ? ` (${x.note})` : ''}`;
     else if (coll === 'books') event = `{{user}} gave you something to keep at home: ${x.name}${x.author ? ` by ${x.author}` : ''}${x.note ? ` (${x.note})` : ''}`;
     else event = `{{user}} brought something new into your ${coll === 'wardrobe' ? 'wardrobe' : 'room'}: ${x.name}${x.note ? ` (${x.note})` : ''}${x.spot ? `, placed: ${x.spot}` : ''}`;
@@ -349,7 +382,7 @@ async function askRemark(coll, id) {
     } finally { st.busy.delete(id); render(); refreshSheet(); }
 }
 async function askDayLine(date) {
-    const h = house(); const ch = subj();
+    const h = house(); const ch = charWho();
     if (!h || !ch) return;
     const lines = dayEvents(h, date).map(e => '- ' + e.en);
     const day = h.days.find(d => d.date === date);
@@ -427,7 +460,7 @@ function stateText(h, withMeals = true) {
     if (withMeals && albumText(h, 3)) out.push(albumText(h, 3));
     if (withMeals) {
         const meals = h.meals.filter(m => Date.now() - m.created_at < 3 * 864e5).slice(-3);
-        if (meals.length) out.push('Recent meals from {{user}}: ' + meals.map(m => `${dayOf(m.created_at)} ${m.text || 'a meal'}${m.together ? ' (ate together)' : ''}`).join('; '));
+        if (meals.length) out.push('Recent meals in the shared diary: ' + meals.map(m => `${dayOf(m.created_at)} ${{ both: 'together', user: '{{user}}', char: '{{char}}' }[whoMeal(m)]} ate ${m.text || 'a meal'}`).join('; '));
         const marks = datesOn(h, today());
         if (marks.length) out.push('Today is: ' + marks.map(m => m.label).join(', '));
     }
@@ -466,6 +499,7 @@ function buildJob(h, o) {
     const EXACT = 'Reproduce every attached item exactly as photographed, with the same design, colour and material';
     const ONLY = 'Show only what is listed; do not add other furniture, objects or decorations';
     let kind = o.kind, fixed = [], body = '', task = '', ids = [], caption = '', size = SIZES[kind]?.[0], aspect = SIZES[kind]?.[1];
+    let who = st.who, tagNames = kind === 'outfit' ? [name] : [];
     if (kind === 'outfit') {
         const items = h.wardrobe.filter(it => (o.item_ids || []).includes(it.id) && here(it));
         if (!items.length) throw new Error('입힐 옷을 하나 이상 골라 주세요');
@@ -509,25 +543,53 @@ function buildJob(h, o) {
             if (!base.file) throw new Error('바탕이 될 그림이 없어요');
             const bk = ['outfit', 'room'].includes(base.kind) ? base.kind : 'free';
             const sz = SIZES[base.kind] || [o.size in FREE_SIZES ? o.size : '1024x1024', FREE_SIZES[o.size]?.[1] || '1:1'];
-            return { kind: bk, prompt: clip(o.prompt, 8000) || `Using the attached image as the base, keep everything else the same and change only this: ${note}`, refs: [base.file], size: sz[0], aspect: sz[1], caption: clip(base.caption, 60), item_ids: [...(base.item_ids || [])] };
+            return { kind: bk, who: whoOf(base), tagNames: [], prompt: clip(o.prompt, 8000) || `Using the attached image as the base, keep everything else the same and change only this: ${note}`, refs: [base.file], size: sz[0], aspect: sz[1], caption: clip(base.caption, 60), item_ids: [...(base.item_ids || [])] };
         }
-        const withChar = !!o.use_reference;
-        if (withChar) fc.forEach(f => addRef(f, `reference photo of ${name}: keep the face and build identical`));
+        // 누가 나오나: 캐릭터 / 나 / 둘 다 / 사람 없이
+        const cast = ['char', 'user', 'both'].includes(o.cast) ? o.cast : 'none';
+        const keys = cast === 'both' ? ['char', 'user'] : cast === 'none' ? [] : [cast];
+        const maxFace = keys.length > 1 ? 2 : 4, maxClothes = keys.length > 1 ? 4 : 6;   // 둘이면 참고 사진을 나눠 쓴다
+        const people = keys.map(k => {
+            const w = k === 'user' ? userWho() : charWho(); const hh = peekHouse(k);
+            const fs = faces(null, k).slice(0, maxFace);
+            fs.forEach(f => addRef(f, `reference photo of ${w.name}: keep this person's face and build identical`));
+            const of = hh ? todayOutfit(hh) : null;
+            const clothes = of ? hh.wardrobe.filter(it => of.item_ids.includes(it.id) && here(it)) : [];
+            clothes.slice(0, maxClothes).forEach(it => addRef(it.image, `"${it.name}", worn by ${w.name}`));
+            return { w, k, clothes, look: hh?.settings.look || '', hasFace: fs.length > 0 };
+        });
+        who = cast === 'none' ? st.who : cast;
+        tagNames = people.map(p2 => p2.w.name);
+        // 어디서: 고른 집의 방을 배경으로
+        let setting = '', settingTask = '';
+        if (o.place === 'char' || o.place === 'user') {
+            const hp = peekHouse(o.place); const pw = o.place === 'user' ? userWho() : charWho();
+            const roomPic = hp ? latest(h, 'room', o.place) : null;
+            if (roomPic) addRef(roomPic.file, `the setting: ${pw.name}'s room, keep its layout and mood`);
+            const things = hp ? hp.room.filter(here) : [];
+            setting = `Setting: ${pw.name}'s home${hp?.settings.place ? ` (${hp.settings.place})` : ''}${things.length ? `, with ${things.map(describe).join('; ')}` : ''}`;
+            settingTask = ` It takes place in ${pw.token}'s home${hp?.settings.place ? ` (${hp.settings.place})` : ''}${things.length ? `, which contains: ${things.map(describe).join('; ')}` : ''}.`;
+        }
         // 고른 물건·옷·가구의 사진을 참고로 붙인다
         const picked = (o.item_ids || []).map(id => findItem(h, id)?.it).filter(Boolean);
         ids = picked.map(it => it.id);
         picked.forEach(it => addRef(it.image, `"${it.name}"`));
-        fixed = [refLine(), picked.some(it => it.image) ? EXACT : ''];
+        const itemPhotos = picked.some(it => it.image) || people.some(p2 => p2.clothes.some(it => it.image));
+        fixed = [people.length ? `Exactly ${people.length === 2 ? 'two people' : 'one person'} in the picture` : '', refLine(), itemPhotos ? EXACT : ''];
         const things = picked.length ? `Things that appear: ${picked.map(describe).join('; ')}` : '';
-        body = join([withChar && !fc.length ? `${name}${look ? ', ' + look : ''}` : '', note, things]);
-        task = `{{user}} asked for this picture: "${note}". Turn it into a concrete visual description${withChar ? ' with {{char}} in it, looks faithful to the character sheet' : ''}, staying close to what was asked.${picked.length ? ` These things from {{char}}'s home must appear, described the way {{user}} wrote them: ${picked.map(describe).join('; ')}.` : ''}`;
+        body = join([...people.map(p2 => `${p2.w.name}${p2.look ? ', ' + p2.look : ''}${p2.clothes.length ? `, wearing ${p2.clothes.map(describe).join(', ')}` : ''}`), note, setting, things]);
+        task = `The request is: "${note}". Turn it into a concrete visual description, staying close to what was asked.`
+            + (people.length ? ` It shows ${people.map(p2 => p2.w.token).join(' and ')}${people.length === 2 ? ' together, as two distinct people' : ''}.` : ' No people.')
+            + people.map(p2 => ` ${p2.w.token} looks as described in ${p2.k === 'user' ? '<user_persona>' : 'the character sheet'}${p2.look ? ` (note: ${p2.look})` : ''}${p2.clothes.length ? ` and wears exactly: ${p2.clothes.map(describe).join(', ')}` : ''}.`).join('')
+            + settingTask
+            + (picked.length ? ` These things must appear, described the way {{user}} wrote them: ${picked.map(describe).join('; ')}.` : '');
         caption = clip(note, 60);
         size = o.size in FREE_SIZES ? o.size : '1024x1024';
         aspect = FREE_SIZES[size][1];
     }
-    if (ch?.isUser && task) task = task.replaceAll('{{char}}', '{{user}}').replace('"{{user}} asked for this picture', '"The request is') + ' The subject and owner of this home is {{user}}: take looks and taste from <user_persona>, not from the character sheet.';
+    if (ch?.isUser && task && kind !== 'free') task = task.replaceAll('{{char}}', '{{user}}') + ' The subject and owner of this home is {{user}}: take looks and taste from <user_persona>, not from the character sheet.';
     const fixedText = join([...fixed, S.fixed.quality, style]);
-    return { kind, fixed: fixedText, body, task, prompt: clip(o.prompt, 8000) || null, refs: refList.map(r => r[0]), size, aspect, caption, item_ids: ids };
+    return { kind, who, tagNames, fixed: fixedText, body, task, prompt: clip(o.prompt, 8000) || null, refs: refList.map(r => r[0]), size, aspect, caption, item_ids: ids };
 }
 /** 고정 프롬프트(시점·화질) + 내용(모델이 쓴 것 또는 기본 문장) */
 function refsOk() { return S.provider === 'openai' || S.provider === 'gemini' || (S.provider === 'compat' && S.compatEdits); }
@@ -633,13 +695,13 @@ function startGenerate(o) {
     if (st.jobs.size >= MAX_JOBS) { toast('info', `한 번에 ${MAX_JOBS}장까지만 뽑아요. 조금 기다려 주세요.`); return false; }
     let job;
     try { job = buildJob(h, o); } catch (e) { toast('warning', e.message); return false; }
-    const entry = { id: newId(), created_at: Date.now(), file: null, kind: job.kind, source: 'generated', prompt: job.prompt || '', caption: job.caption, item_ids: job.item_ids, status: 'pending', error: null, reference: false, favorite: false };
+    const entry = { id: newId(), created_at: Date.now(), file: null, kind: job.kind, source: 'generated', who: job.who || st.who, prompt: job.prompt || '', caption: job.caption, item_ids: job.item_ids, status: 'pending', error: null, reference: false, favorite: false };
     h.album.push(entry);
     st.jobs.add(entry.id);
     save(); render();
     (async () => {
         let p = null, err = null;
-        try { job.prompt = await finalPrompt(h, job); entry.prompt = job.prompt; const got = await callImageApi(job); entry.desc = job.written || job.body || ''; entry.tags = [...new Set([(job.kind === 'outfit' || /reference photo of/.test(job.fixed || '')) ? subj()?.name : '', ...namesOf(h, job.item_ids)].filter(Boolean))]; if (got.path) p = got.path; else { const img = await compact(got); p = await uploadB64(img.b64, img.format, entry.id); } }
+        try { job.prompt = await finalPrompt(h, job); entry.prompt = job.prompt; const got = await callImageApi(job); entry.desc = job.written || job.body || ''; entry.tags = [...new Set([...(job.tagNames || []), ...namesOf(h, job.item_ids)].filter(Boolean))]; if (got.path) p = got.path; else { const img = await compact(got); p = await uploadB64(img.b64, img.format, entry.id); } }
         catch (e) { err = clip(e?.message || String(e), 500); console.error('[At Home] 그림 뽑기 실패', e); }
         st.jobs.delete(entry.id);
         if (!h.album.includes(entry)) { if (p) { entry.file = null; dropFile(h, p); } return; }   // 기다리는 사이에 지움
@@ -676,20 +738,30 @@ function datesOn(h, date) {
 }
 function dayEvents(h, date) {
     const ev = [];
-    for (const m of h.meals) if (dayOf(m.created_at) === date) ev.push({ type: 'meal', meal: m, t: m.created_at, k: m.together ? '같이 먹음' : '밥', ko: m.text || '사진으로 남긴 밥', en: `{{user}} ${m.together ? 'ate with you' : 'left you a meal'}: ${m.text || 'a meal'}` });
-    for (const [coll, def] of Object.entries(COLLS)) for (const it of h[coll]) {
-        if (!it.seed && dayOf(it.created_at) === date) ev.push({ type: 'in', id: it.id, img: it.image, sub: it.note, reply: it, t: it.created_at, k: def.title, ko: `${it.name} 들임`, en: `{{user}} added to your ${def.en.toLowerCase()}: ${it.name}` });
-        if (it.removed_at && dayOf(it.removed_at) === date) ev.push({ type: 'out', id: it.id, t: it.removed_at, k: def.title, ko: `${it.name} 치움`, en: `removed from your ${def.en.toLowerCase()}: ${it.name}` });
+    for (const m of h.meals) if (dayOf(m.created_at) === date) {
+        const w = whoMeal(m);
+        ev.push({ type: 'meal', meal: m, t: m.created_at, k: w === 'both' ? '같이 먹음' : `${whoName(w)}의 한 끼`, ko: m.text || '사진으로 남긴 한 끼', en: `${{ both: '{{char}} and {{user}} ate together', user: '{{user}} ate', char: '{{char}} ate' }[w]}: ${m.text || 'a meal'}` });
     }
-    const o = todayOutfit(h, date);
-    if (o && namesOf(h, o.item_ids).length) ev.push({ type: 'outfit', t: o.created_at, k: '차림', ko: namesOf(h, o.item_ids).join(', '), en: `you wore: ${namesOf(h, o.item_ids).join(', ')}` });
-    for (const e of h.album) if (e.status === 'done' && dayOf(e.created_at) === date) ev.push({ type: 'pic', shot: e.id, img: e.file, t: e.created_at, k: '앨범', ko: e.caption || KINDS[e.kind], en: `a picture was added to the album: ${e.caption || e.kind}` });
+    for (const key of ['char', 'user']) {
+        const hh = peekHouse(key);
+        if (!hh) continue;
+        const whose = key === 'user' ? '내 ' : '';
+        const tok = key === 'user' ? '{{user}}\'s own' : '{{char}}\'s';
+        for (const [coll, def] of Object.entries(COLLS)) for (const it of hh[coll]) {
+            if (!it.seed && dayOf(it.created_at) === date) ev.push({ type: 'in', id: it.id, img: it.image, sub: it.note, reply: it, t: it.created_at, k: whose + def.title, ko: `${it.name} 들임`, en: `added to ${tok} ${def.en.toLowerCase()}: ${it.name}` });
+            if (it.removed_at && dayOf(it.removed_at) === date) ev.push({ type: 'out', id: it.id, t: it.removed_at, k: whose + def.title, ko: `${it.name} 치움`, en: `removed from ${tok} ${def.en.toLowerCase()}: ${it.name}` });
+        }
+        const o = todayOutfit(hh, date);
+        const names = o ? o.item_ids.map(id => hh.wardrobe.find(x => x.id === id)?.name).filter(Boolean) : [];
+        if (names.length) ev.push({ type: 'outfit', t: o.created_at, k: '차림', ko: names.join(', '), en: `${key === 'user' ? '{{user}}' : '{{char}}'} wore: ${names.join(', ')}` });
+    }
+    for (const e of h.album) if (e.status === 'done' && dayOf(e.created_at) === date) ev.push({ type: 'pic', shot: e.id, img: e.file, t: e.created_at, k: `앨범 · ${whoName(whoOf(e))}`, ko: e.caption || KINDS[e.kind], en: `a picture was added to the album: ${e.caption || e.kind}` });
     for (const d of datesOn(h, date)) ev.push({ type: 'date', t: 0, k: '기념일', ko: d.label, en: `the day is: ${d.label}` });
     return ev.sort((a, b) => a.t - b.t);
 }
 function hasRecord(h, date) {
     return h.meals.some(m => dayOf(m.created_at) === date) || h.days.some(d => d.date === date && (d.note || d.char))
-        || Object.keys(COLLS).some(c => h[c].some(it => !it.seed && dayOf(it.created_at) === date)) || h.outfits.some(o => o.date === date);
+        || ['char', 'user'].some(key => { const hh = peekHouse(key); return hh && (Object.keys(COLLS).some(c => hh[c].some(it => !it.seed && dayOf(it.created_at) === date)) || hh.outfits.some(o => o.date === date)); });
 }
 
 /* ───────── 화면: 조각 ───────── */
@@ -721,7 +793,8 @@ function homeHtml(h, ch) {
     const room = h.room.filter(here), ward = h.wardrobe.filter(here), books = h.books.filter(here);
     const lr = lastReply(h);
     const o = todayOutfit(h);
-    const meals = h.meals.filter(m => dayOf(m.created_at) === today());
+    const table = h.meals.filter(m => [ch.key, 'both'].includes(whoMeal(m))).sort((a, b) => b.created_at - a.created_at);   // 이 집 주인이 먹은 것
+    const meals = table.filter(m => dayOf(m.created_at) === today());
     const note = h.days.find(d => d.date === today())?.note;
     return `
     <div class="ah-hero ${roomPic ? '' : 'ah-bare'}">
@@ -742,17 +815,15 @@ function homeHtml(h, ch) {
             <span class="ah-lbl">오늘 메모</span>
             <div class="ah-q ${note ? '' : 'ah-none'}">${note ? esc(note) : '오늘 한 줄 남기기'}</div><div class="ah-ft">${dateLabel(today())}</div>
         </div>` : `<div class="ah-w ah-box ah-tall">
-            <span class="ah-lbl">${esc(ch.name)}</span>
+            <span class="ah-lbl">${esc(ch.name)}의 한마디</span>
             ${lr ? `<div class="ah-q">${esc(lr.x.reply)}</div><div class="ah-ft">${esc(aboutOf(h, lr.x, lr.coll))}</div>`
                 : `<div class="ah-q ah-none">${S.remark ? '아직 남긴 말이 없어요.' : '한마디는 꺼져 있어요.'}</div><div class="ah-ft"></div>`}
         </div>`}
         <div role="button" tabindex="0" class="ah-w ah-box" data-act="page" data-coll="room"><div class="ah-hd">방 <i>${room.length}</i></div>${thumbs(room)}</div>
         <div role="button" tabindex="0" class="ah-w ah-box" data-act="page" data-coll="wardrobe"><div class="ah-hd">옷장 <i>${ward.length}</i></div>${thumbs(ward)}</div>
         <div role="button" tabindex="0" class="ah-w ah-box" data-act="page" data-coll="books"><div class="ah-hd">물건 <i>${books.length}</i></div>${thumbs(books)}</div>
-        <div role="button" tabindex="0" class="ah-w ah-box" data-act="tab" data-tab="diary"><div class="ah-hd">오늘</div>
-            <div class="ah-names"><span>${o && namesOf(h, o.item_ids).length ? esc(namesOf(h, o.item_ids).join(', ')) : '<em>차림을 안 골랐어요</em>'}</span>
-            <span>${meals.length ? `밥 ${meals.length}번` : '<em>밥 기록 없음</em>'}</span>
-            ${note ? `<span>${esc(note)}</span>` : ''}</div></div>
+        <div role="button" tabindex="0" class="ah-w ah-box" data-act="goMeal"><div class="ah-hd">식탁 <i>${meals.length ? `오늘 ${meals.length}` : ''}</i></div>
+            <div class="ah-names">${table.slice(0, 3).map(m => `<span>${whoMeal(m) === 'both' ? '같이 · ' : ''}${esc(m.text || '사진으로 남긴 한 끼')}</span>`).join('') || '<span><em>오늘 뭐 먹었는지 남겨 보세요</em></span>'}</div></div>
     </div></div>`;
 }
 function pageHtml(h, ch) {
@@ -793,8 +864,10 @@ function diaryHtml(h, ch) {
     const [y, m, dd] = d.split('-').map(Number);
     const wd = new Date(y, m - 1, dd).getDay();
     const rec = h.days.find(x => x.date === d) || { note: '', char: '' };
-    const o = todayOutfit(h, d);
-    const names = o ? namesOf(h, o.item_ids) : [];
+    const cname = charWho().name;
+    const fit = key => { const hh = peekHouse(key); const o = hh ? todayOutfit(hh, d) : null; const names = o ? o.item_ids.map(id => hh.wardrobe.find(x => x.id === id)?.name).filter(Boolean) : []; return { o, names }; };
+    const fits = { char: fit('char'), user: fit('user') };
+    const mw = st.mealWho || st.who;
     const evs = dayEvents(h, d).filter(e => e.type !== 'outfit' && e.type !== 'date').sort((a, b) => isToday ? b.t - a.t : a.t - b.t);
     const time = t => `${pad(new Date(t).getHours())}:${pad(new Date(t).getMinutes())}`;
     let cal;
@@ -817,25 +890,26 @@ function diaryHtml(h, ch) {
         if (e.type === 'meal' && e.meal.photo) {
             const mm = e.meal;
             shots += `<div role="button" tabindex="0" class="ah-mealshot" data-act="meal" data-id="${mm.id}"><img loading="lazy" decoding="async" src="${src(mm.photo)}" alt="밥 사진">${mm.text ? `<div class="ah-cap">${esc(mm.text)}</div>` : ''}
-                <div class="ah-meta"><span>${time(mm.created_at)}</span>${mm.together ? '<span class="ah-stamp">같이 먹음</span>' : ''}</div>${replyHtml(mm, ch.name)}</div>`;
+                <div class="ah-meta"><span>${time(mm.created_at)}</span><span class="ah-stamp">${whoMeal(mm) === 'both' ? '같이 먹음' : esc(whoName(whoMeal(mm)))}</span></div>${replyHtml(mm, cname)}</div>`;
             continue;
         }
         const attr = e.type === 'meal' ? `data-act="meal" data-id="${e.meal.id}"` : e.type === 'pic' ? `data-act="shot" data-id="${e.shot}"` : `data-act="item" data-id="${e.id}"`;
-        list += `<div role="button" tabindex="0" class="ah-ev" ${attr}><time>${time(e.t)}</time><div class="ah-b"><div class="ah-k">${e.k}</div><div class="ah-t">${esc(e.ko)}</div>${e.sub ? `<div class="ah-s">${esc(e.sub)}</div>` : ''}${e.type === 'meal' ? replyHtml(e.meal, ch.name) : e.reply ? replyHtml(e.reply, ch.name) : ''}</div>${e.img ? `<img loading="lazy" decoding="async" src="${src(e.img)}" alt="">` : ''}</div>`;
+        list += `<div role="button" tabindex="0" class="ah-ev" ${attr}><time>${time(e.t)}</time><div class="ah-b"><div class="ah-k">${e.k}</div><div class="ah-t">${esc(e.ko)}</div>${e.sub ? `<div class="ah-s">${esc(e.sub)}</div>` : ''}${e.type === 'meal' ? replyHtml(e.meal, cname) : e.reply ? replyHtml(e.reply, cname) : ''}</div>${e.img ? `<img loading="lazy" decoding="async" src="${src(e.img)}" alt="">` : ''}</div>`;
     }
     return `
     <div class="ah-dhead"><div class="ah-bigd">${big}</div><div class="ah-ctl">${ctl}</div></div>
     ${cal}
     ${week ? '' : `<div class="ah-daytitle">${dateLabel(d)}${isToday ? '<small>오늘</small>' : ''}</div>`}
     ${datesOn(h, d).map(x => `<div role="button" tabindex="0" class="ah-anniv" data-act="delDate" data-id="${x.id}" title="눌러서 지우기">${esc(x.label)}</div>`).join('')}
-    ${isToday ? `<div class="ah-compose"><textarea id="ah_meal" rows="1" placeholder="오늘 뭐 먹였어?" aria-label="밥 내용"></textarea>
-        <div class="ah-bar">${btn('mealPhoto', formPhoto ? '사진 1장' : '사진', `ah-link ${formPhoto ? 'ah-sel' : ''}`)}${btn('mealTogether', '같이 먹음', `ah-link ${st.together ? 'ah-sel' : ''}`)}${btn('mealGo', '차리기', 'ah-go')}</div></div>` : ''}
+    ${isToday ? `<div class="ah-compose"><textarea id="ah_meal" rows="1" placeholder="오늘 뭐 먹었어?" aria-label="한 끼 내용"></textarea>
+        <div class="ah-bar ah-wrap">${['char', 'user', 'both'].map(k => btn('mealWho', esc(whoName(k)), `ah-link ${mw === k ? 'ah-sel' : ''}`, `data-val="${k}"`)).join('')}</div>
+        <div class="ah-bar">${btn('mealPhoto', formPhoto ? '사진 1장' : '사진', `ah-link ${formPhoto ? 'ah-sel' : ''}`)}${btn('mealGo', '남기기', 'ah-go')}</div></div>` : ''}
     <div class="ah-wgrid">
-        <div role="button" tabindex="0" class="ah-trow" data-act="memo"><span class="ah-k">메모</span><span class="ah-v ${rec.note ? '' : 'ah-none'}">${rec.note ? esc(rec.note) : isToday ? '오늘 한 줄 남기기' : '이 날 한 줄 남기기'}
-            ${st.busy.has('day:' + d) ? `<div class="ah-reply ah-dim">${esc(ch.name)}의 한 줄을 기다리는 중…</div>` : rec.char ? `<div class="ah-reply"><b>${esc(ch.name)}</b>${esc(rec.char)}</div>` : ''}</span></div>
-        ${o || isToday ? `<div ${isToday ? 'role="button" tabindex="0" data-act="outfit"' : ''} class="ah-trow"><span class="ah-k">차림</span><span class="ah-v ${names.length ? '' : 'ah-none'}">${names.length ? esc(names.join(', ')) + (o.note ? ' · ' + esc(o.note) : '') : '오늘 입힐 옷 고르기'}${o ? replyHtml(o, ch.name) : ''}</span></div>` : ''}
+        <div role="button" tabindex="0" class="ah-trow ah-span2" data-act="memo"><span class="ah-k">오늘의 한 줄</span><span class="ah-v ${rec.note ? '' : 'ah-none'}">${rec.note ? `<span class="ah-mine">${esc(rec.note)}</span>` : isToday ? '오늘 한 줄 남기기' : '이 날 한 줄 남기기'}
+            ${st.busy.has('day:' + d) ? `<div class="ah-reply ah-dim">${esc(cname)}의 한 줄을 기다리는 중…</div>` : rec.char ? `<div class="ah-reply"><b>${esc(cname)}</b>${esc(rec.char)}</div>` : ''}</span></div>
+        ${['char', 'user'].map(key => { const { o, names } = fits[key]; return o || isToday ? `<div ${isToday ? `role="button" tabindex="0" data-act="outfit" data-who="${key}"` : ''} class="ah-trow"><span class="ah-k">${esc(whoName(key))}의 차림</span><span class="ah-v ${names.length ? '' : 'ah-none'}">${names.length ? esc(names.join(', ')) + (o.note ? ' · ' + esc(o.note) : '') : '오늘 입을 옷 고르기'}${o && key === 'char' ? replyHtml(o, cname) : ''}</span></div>` : ''; }).join('')}
     </div>
-    ${!evs.length && !rec.note && !o ? `<div class="ah-empty ah-short">${isToday ? '아직 아무것도 없어요. 먹이고 싶은 날에만.' : '아무 기록 없는 날.'}</div>` : ''}
+    ${!evs.length && !rec.note && !fits.char.o && !fits.user.o ? `<div class="ah-empty ah-short">${isToday ? '아직 아무것도 없어요. 남기고 싶은 날에만.' : '아무 기록 없는 날.'}</div>` : ''}
     ${shots}${list ? `<div class="ah-listcard">${list}</div>` : ''}
     ${btn('addDate', '이 날을 기념일로 정하기', 'ah-textlink')}`;
 }
@@ -847,23 +921,24 @@ function startCards(h, ch) {
     else if (!h.seeded) out += `<div class="ah-start"><b>아직 빈 집이에요</b><span>${st.seedFailed.has(key) ? '모델이 답하지 못했어요. 연결을 확인하고 다시 해 보세요.' : '캐릭터 시트에 맞게 가구 3개와 물건 3개를 먼저 채울 수 있어요.'}</span>
         <div class="ah-row">${btn('seed', '원래 있던 것 채우기', 'ah-pill ah-dark')}${btn('seedSkip', '빈 집으로 시작', 'ah-pill ah-soft')}</div></div>`;
     if (!faces(h).length) out += `<div class="ah-start"><b>기준 사진 넣기</b><span>${ch.isUser ? '내' : esc(ch.name) + '의'} 얼굴 사진을 한 장 넣어 두면, 입은 모습을 뽑을 때 그 얼굴에 맞춰 그려요.</span>
-        <div class="ah-row">${btn('refUpload', `${icon('fa-upload')} 사진 올리기`, 'ah-pill ah-dark')}${btn('avatarRef', `${icon('fa-user')} 아바타 쓰기`, 'ah-pill ah-soft')}</div></div>`;
+        <div class="ah-row">${btn('refUpload', `${icon('fa-upload')} 사진 올리기`, 'ah-pill ah-dark', `data-who="${ch.key}"`)}${btn('avatarRef', `${icon('fa-user')} 아바타 쓰기`, 'ah-pill ah-soft', `data-who="${ch.key}"`)}</div></div>`;
     return out;
 }
 
 /* ───────── 화면: 앨범 ───────── */
 function albumHtml(h) {
     const filters = { all: '전체', fav: '즐겨찾기', outfit: '입은 모습', room: '방', item: '물건', free: '그냥 뽑은 것', upload: '올린 사진', ref: '기준 사진' };
-    const f = st.filter;
-    const list = h.album.filter(e => f === 'all' || (f === 'fav' ? e.favorite : f === 'ref' ? e.reference : e.kind === f)).sort((a, b) => b.created_at - a.created_at);
+    const f = st.filter, w = st.albumWho;
+    const list = h.album.filter(e => (w === 'all' || whoOf(e) === w) && (f === 'all' || (f === 'fav' ? e.favorite : f === 'ref' ? e.reference : e.kind === f))).sort((a, b) => b.created_at - a.created_at);
     const shape = e => e.kind === 'room' ? 'ah-hw' : e.kind === 'item' ? 'ah-hs' : '';
     return `<div class="ah-sub"><b>앨범</b>${btn('gen', '그림 뽑기', 'ah-pill', 'data-kind="free"')}${btn('upload', '사진 올리기', 'ah-pill')}</div>
+    <div class="ah-who ah-who4">${[['all', '전체'], ['char', whoName('char')], ['user', '나'], ['both', '같이']].map(([k, v]) => btn('albumWho', esc(v), `ah-whob ${k === w ? 'ah-sel' : ''}`, `data-val="${k}"`)).join('')}</div>
     <div class="ah-filters">${Object.entries(filters).map(([k, v]) => btn('filter', v, `ah-fchip ${k === f ? 'ah-sel' : ''}`, `data-f="${k}"`)).join('')}</div>
     ${list.length ? `<div class="ah-album">${list.map(e => `<div role="button" tabindex="0" class="ah-shot" data-act="shot" data-id="${e.id}">
-        ${e.status === 'done' && e.file ? `<img loading="lazy" decoding="async" src="${src(e.file)}" alt="${esc(e.caption)}" loading="lazy">` : `<div class="ah-hold ${shape(e)}">${e.status === 'failed' ? '못 뽑았어요<br>눌러서 보기' : ''}</div>`}
+        ${e.status === 'done' && e.file ? `<img loading="lazy" decoding="async" src="${src(e.file)}" alt="${esc(e.caption)}">` : `<div class="ah-hold ${shape(e)}"></div>`}
         ${e.status === 'pending' ? '<span class="ah-wait">뽑는 중…</span>' : ''}
-        ${e.reference ? '<span class="ah-tag">기준</span>' : ''}${e.favorite ? '<span class="ah-fav">★</span>' : ''}</div>`).join('')}</div>`
-        : `<div class="ah-empty">${f === 'ref' ? '기준 사진이 없어요.<br>사진을 올리고 기준 사진으로 정해 두면 얼굴이 유지돼요.' : f === 'fav' ? '즐겨찾기한 게 없어요.' : '아직 한 장도 없어요.<br>뽑은 그림과 올린 사진이 여기 모여요.'}</div>`}`;
+        ${e.reference ? '<span class="ah-tag">기준</span>' : whoOf(e) === 'both' ? '<span class="ah-tag">같이</span>' : ''}${e.favorite ? '<span class="ah-fav">★</span>' : ''}</div>`).join('')}</div>`
+        : `<div class="ah-empty">${f === 'ref' ? '기준 사진이 없어요.<br>+ 버튼의 "기준 사진"에서 넣으면 얼굴이 유지돼요.' : f === 'fav' ? '즐겨찾기한 게 없어요.' : w === 'both' ? '같이 찍은 사진이 아직 없어요.<br>그림 뽑기에서 "둘 다"를 고르면 여기 모여요.' : '아직 한 장도 없어요.<br>뽑은 그림과 올린 사진이 여기 모여요.'}</div>`}`;
 }
 
 /* ───────── 화면: 설정 ───────── */
@@ -930,14 +1005,14 @@ function setHtml(h, ch) {
     </div>
     <div class="ah-setcard"><h4>${esc(ch.name)}의 집</h4>
         <span class="ah-lbl2">기준 사진 (얼굴을 맞추는 데 씀 · 최대 4장)</span>
-        <div class="ah-refs">${h.album.filter(e => e.reference && e.file).slice(-4).map(e => `<img role="button" tabindex="0" data-act="shot" data-id="${e.id}" src="${src(e.file)}" alt="기준 사진">`).join('') || '<em>아직 없어요</em>'}</div>
-        <div class="ah-row ah-wrap">${btn('refUpload', `${icon('fa-upload')} 기준 사진 넣기`, 'ah-pill ah-soft')}${btn('avatarRef', `${icon('fa-user')} 아바타 쓰기`, 'ah-pill ah-soft')}</div>
+        <div class="ah-refs">${h.album.filter(e => e.reference && e.file && whoOf(e) === ch.key).slice(-4).map(e => `<img role="button" tabindex="0" data-act="shot" data-id="${e.id}" src="${src(e.file)}" alt="기준 사진">`).join('') || '<em>아직 없어요</em>'}</div>
+        <div class="ah-row ah-wrap">${btn('refUpload', `${icon('fa-upload')} 기준 사진 넣기`, 'ah-pill ah-soft', `data-who="${ch.key}"`)}${btn('avatarRef', `${icon('fa-user')} 아바타 쓰기`, 'ah-pill ah-soft', `data-who="${ch.key}"`)}</div>
         <label>생김새 (그림용)${ta('h', 'look', hs.look, '머리, 체형, 인상 등. 영어로 적으면 더 잘 따라요')}</label>
         <label>어떤 집인지${ta('h', 'place', hs.place, '오래된 원룸, 바닷가 오두막 등')}</label>
         <label>${ch.isUser ? '내 집 그림에만' : '이 캐릭터에만'} 덧붙일 그림체${ta('h', 'style', hs.style, '비워도 됨')}</label>
     </div>
     <div class="ah-setcard"><h4>한마디 · 롤플</h4>
-        <span class="ah-lbl2">넣어 주면 한마디 (넣을 때마다 모델 1번)</span>${onoff('remark', '켜기', '끄기')}
+        <span class="ah-lbl2">넣거나 남기면 캐릭터의 한마디 (그때마다 모델 1번)</span>${onoff('remark', '켜기', '끄기')}
         <span class="ah-lbl2">한마디 언어</span>${chips('s', 'remarkLang', [['ko', '한국어'], ['en', 'English']], S.remarkLang)}
         <span class="ah-lbl2">롤플에 집 상태 알려주기</span>${onoff('inject', '켜기', '끄기')}
         ${S.inject ? `<label>넣는 깊이 (0 = 맨 아래)${inp('s', 'injectDepth', S.injectDepth, '4', 'number')}</label>` : ''}
@@ -993,7 +1068,7 @@ function applyTheme() {
 }
 
 /* ───────── 시트 ───────── */
-const OPENERS = new Set(['add', 'memoToday', 'addItem', 'addMeal', 'addDate', 'outfit', 'item', 'shot', 'gen', 'editItem', 'meal', 'memo']);
+const OPENERS = new Set(['add', 'refSheet', 'memoToday', 'addItem', 'addMeal', 'addDate', 'outfit', 'item', 'shot', 'gen', 'editItem', 'meal', 'memo']);
 let sheetStack = [];   // 지나온 시트들(다시 열 때 쓸 동작)
 let curAct = null;     // 지금 시트를 열고 있는 동작
 let goingBack = false;
@@ -1053,14 +1128,22 @@ async function confirmAsk(msg, ok = '지우기') {
 
 function addSheetHtml() {
     const q = (act, label, sub, attr = '', cls = '') => `<div role="button" tabindex="0" class="ah-qa-b ${cls}" data-act="${act}" ${attr}><b>${label}</b><span>${sub}</span></div>`;
-    return `<h3>넣어주기</h3><div class="ah-qa">
-        ${q('goMeal', '밥', '먹인 것, 같이 먹은 것', '', 'ah-qwide')}
+    const n = { char: faces(null, 'char').length, user: faces(null, 'user').length };
+    return `<h3>넣기</h3><div class="ah-qa">
+        ${q('refSheet', '기준 사진', n.char + n.user ? `얼굴을 맞춰 그릴 사진 · ${esc(whoName('char'))} ${n.char}장 · 나 ${n.user}장` : '얼굴을 맞춰 그릴 사진부터 넣어요', '', 'ah-qwide')}
         ${q('addItem', '옷', '옷장에 넣기', 'data-coll="wardrobe"')}
-        ${q('addItem', '가구', '방에 들여놓기', 'data-coll="room"')}
+        ${q('addItem', '가구', '방에 들이기', 'data-coll="room"')}
         ${q('addItem', '물건', '책, 잡화, 소지품', 'data-coll="books"')}
-        ${q('addDate', '기념일', '달력에 표시만')}
-        ${q('gen', '그림', '장면을 적어서 뽑기', 'data-kind="free"')}
-        ${q('upload', '사진', '앨범에 올리기')}</div>`;
+        ${q('goMeal', '한 끼', '오늘 먹은 것 남기기')}
+        ${q('gen', '그림 뽑기', '캐릭터, 나, 또는 둘이 같이', 'data-kind="free"', 'ah-qwide')}
+        ${q('upload', '사진 올리기', '앨범에 그냥 사진')}
+        ${q('addDate', '기념일', '달력에 표시만')}</div>
+        <div class="ah-dim">옷·가구·물건은 지금 보고 있는 집(${esc(subj().isUser ? '내 집' : subj().name + '의 집')})에 들어가요.</div>`;
+}
+function refSheetHtml() {
+    const row = key => { const n = faces(null, key).length; return `<div class="ah-setcard"><h4>${esc(key === 'user' ? `나 · ${ctx().name1 || ''}` : whoName('char'))}</h4><div class="ah-dim">${n ? `지금 ${n}장 (최대 4장까지 씀)` : '아직 없어요'}</div>
+        <div class="ah-row ah-wrap">${btn('refUpload', `${icon('fa-upload')} 사진 올리기`, 'ah-pill ah-dark', `data-who="${key}"`)}${btn('avatarRef', `${icon('fa-user')} 아바타 쓰기`, 'ah-pill ah-soft', `data-who="${key}"`)}</div></div>`; };
+    return `<h3>기준 사진</h3><div class="ah-dim">얼굴이 잘 보이는 사진을 넣어 두면, 그림을 뽑을 때 같이 보내서 그 얼굴에 맞춰 그려요. 둘이 같이 뽑으려면 양쪽 다 넣어 주세요.</div>${row('char')}${row('user')}`;
 }
 function itemFormHtml(coll, it = null) {
     const def = COLLS[coll];
@@ -1070,7 +1153,7 @@ function itemFormHtml(coll, it = null) {
         ${coll === 'room' ? `<label>놓는 자리<input class="ah-in" name="spot" value="${esc(it?.spot)}" placeholder="침대 옆, 벽, 창가 등"></label>` : ''}
         <label>메모<textarea class="ah-in" name="note" rows="2" placeholder="색, 모양, 사연">${esc(it?.note)}</textarea></label>
         ${it ? '' : `<div class="ah-row">${btn('formPhoto', `${icon('fa-image')} 사진 붙이기`, 'ah-pill')}<span class="ah-dim" data-photo-state>사진 없음</span></div>`}
-        ${btn(it ? 'saveItemEdit' : 'saveItem', it ? '저장' : '넣어 주기', 'ah-yes ah-wide', `data-coll="${coll}" data-id="${it?.id || ''}"`)}`;
+        ${btn(it ? 'saveItemEdit' : 'saveItem', it ? '저장' : '넣기', 'ah-yes ah-wide', `data-coll="${coll}" data-id="${it?.id || ''}"`)}`;
 }
 function itemSheetHtml(h, id) {
     const f = findItem(h, id);
@@ -1092,18 +1175,19 @@ function itemSheetHtml(h, id) {
 }
 function mealFormHtml() {
     return `<h3>밥</h3>
-        <label>무슨 밥<textarea class="ah-in" name="text" rows="2" placeholder="차려 준 것, 같이 먹은 것"></textarea></label>
+        <label>무슨 밥<textarea class="ah-in" name="text" rows="2" placeholder="오늘 먹은 것"></textarea></label>
         <div class="ah-row">${btn('formPhoto', `${icon('fa-image')} 사진 붙이기`, 'ah-pill')}<span class="ah-dim" data-photo-state>사진 없음</span></div>
-        <span class="ah-lbl">어떻게</span>${chipsHtml('together', [['0', '차려 줬다'], ['1', '같이 먹었다']], '0')}
-        ${btn('saveMeal', '차려 주기', 'ah-yes ah-wide')}`;
+        <span class="ah-lbl">어떻게</span>${chipsHtml('together', [['0', '혼자'], ['1', '같이 먹었다']], '0')}
+        ${btn('saveMeal', '남기기', 'ah-yes ah-wide')}`;
 }
 function outfitFormHtml(h) {
     const o = todayOutfit(h);
     const items = h.wardrobe.filter(here);
-    if (!items.length) return '<h3>오늘 차림</h3><div class="ah-empty">옷장이 비어 있어요.<br>먼저 옷을 넣어 주세요.</div>';
-    return `<h3>오늘 차림</h3>${chipsHtml('items', items.map(it => [it.id, it.name]), o?.item_ids || [], true)}
+    const title = `${esc(subj().isUser ? '나' : subj().name)}의 오늘 차림`;
+    if (!items.length) return `<h3>${title}</h3><div class="ah-empty">옷장이 비어 있어요.<br>먼저 옷을 넣어 주세요.</div>`;
+    return `<h3>${title}</h3>${chipsHtml('items', items.map(it => [it.id, it.name]), o?.item_ids || [], true)}
         <label>메모<input class="ah-in" name="note" value="${esc(o?.note)}" placeholder="소매를 걷었다 등"></label>
-        ${btn('saveOutfit', '이렇게 입히기', 'ah-yes ah-wide')}`;
+        ${btn('saveOutfit', '이 차림으로', 'ah-yes ah-wide')}`;
 }
 function dateFormHtml() {
     return `<h3>기념일</h3><label>날짜<input class="ah-in" type="date" name="date" value="${st.tab === 'diary' ? st.date : today()}"></label>
@@ -1133,12 +1217,14 @@ function genFormHtml(h, kind, id) {
     } else {
         body = `<label>어떤 그림<textarea class="ah-in" name="note" rows="3" placeholder="그리고 싶은 장면"></textarea></label>
             <span class="ah-lbl">모양</span>${chipsHtml('size', Object.entries(FREE_SIZES).map(([k, v]) => [k, v[0]]), '1024x1024')}
-            ${fc ? `<span class="ah-lbl">기준 사진</span>${chipsHtml('useref', [['1', '캐릭터를 넣는다'], ['0', '안 쓴다']], '1')}` : ''}
+            <span class="ah-lbl">누가 나오나</span>${chipsHtml('cast', [['char', whoName('char')], ['user', '나'], ['both', '둘 다'], ['none', '사람 없이']], st.who)}
+            <div class="ah-dim">기준 사진: ${esc(whoName('char'))} ${faces(null, 'char').length}장 · 나 ${faces(null, 'user').length}장. 없는 쪽은 글 묘사로만 그려요. 오늘 차림을 골라 뒀으면 그 옷을 입혀요.</div>
+            <span class="ah-lbl">어디서</span>${chipsHtml('place', [['', '적은 대로'], ['char', `${whoName('char')}의 집`], ['user', '내 집']], '')}
             ${allHere(h).length ? `<span class="ah-lbl">그림에 넣을 것 (사진이 있으면 참고로 보냄)</span>${chipsHtml('items', allHere(h).map(it => [it.id, it.name + (it.image ? ' ●' : '')]), [], true)}` : ''}`;
     }
     const titles = { outfit: '입은 모습 뽑기', room: '방 그림 뽑기', item: '물건 그림 뽑기', edit: '고쳐 뽑기', free: '그림 뽑기' };
     return `<h3>${titles[kind]}</h3>${body}
-        ${kind !== 'item' && kind !== 'room' && kind !== 'edit' && !fc ? '<div class="ah-dim">앨범에서 사진을 "기준 사진"으로 정해 두면 얼굴을 맞춰 그려요.</div>' : ''}
+        ${kind === 'outfit' && !fc ? '<div class="ah-dim">+ 버튼의 "기준 사진"에 얼굴 사진을 넣어 두면 얼굴을 맞춰 그려요.</div>' : ''}
         <details class="ah-past"><summary data-act="dry" data-kind="${kind}" data-id="${id || ''}">프롬프트 보기 · 고치기</summary><textarea class="ah-in" name="prompt" rows="6" placeholder="열면 지금 내용으로 프롬프트를 만들어 보여 줘요. 여기 적힌 글은 그대로 보냅니다."></textarea></details>
         <div class="ah-dim">${S.writer && kind !== 'edit' ? '고정 프롬프트(시점·화질) 뒤에, 모델이 캐릭터 시트를 읽고 쓴 묘사를 붙여서 보내요. ' : ''}${esc(provider)} · 누를 때마다 API 요금이 나가요.${refsOk() ? '' : ' 이 API로는 참고 사진을 보내지 않고 글로만 그려요.'}${hasKey ? '' : ' <b>API 키가 아직 없어요 (아래 설정 탭).</b>'}</div>
         ${btn('runGen', `${icon('fa-wand-magic-sparkles')} 뽑기`, 'ah-yes ah-wide', `data-kind="${kind}" data-id="${id || ''}"`)}`;
@@ -1149,6 +1235,7 @@ function shotSheetHtml(h, id) {
     if (e.status === 'pending') return `<h3>뽑는 중</h3><div class="ah-dim">보통 30초에서 2분쯤 걸려요. 닫아도 계속 뽑습니다.</div>${btn('delShot', '취소하고 지우기', 'ah-pill', `data-id="${id}"`)}`;
     if (e.status === 'failed') return `<h3>뽑지 못했어요</h3><div class="ah-big">${esc(e.error)}</div><details class="ah-past"><summary>보낸 프롬프트</summary><div class="ah-dim">${esc(e.prompt)}</div></details>${btn('delShot', `${icon('fa-trash')} 지우기`, 'ah-pill', `data-id="${id}"`)}`;
     return `<img class="ah-full" src="${src(e.file)}" alt="">
+        <span class="ah-lbl">누구 사진</span>${`<div class="ah-chips">${['char', 'user', 'both'].map(k => btn('shotWho', esc(whoName(k)), `ah-chip ${whoOf(e) === k ? 'ah-sel' : ''}`, `data-id="${id}" data-val="${k}"`)).join('')}</div>`}
         <label>제목<input class="ah-in" name="caption" data-shot="${id}" value="${esc(e.caption)}"></label>
         <label>태그 (쉼표로 구분)<input class="ah-in" data-shottags="${id}" value="${esc(tagsOf(h, e).join(', '))}" placeholder="누가, 무엇이, 어디서"></label>
         <label>무슨 사진인지 (AI가 읽는 설명)<textarea class="ah-in" rows="2" data-shotdesc="${id}" placeholder="예: 창가 소파에서 책 읽는 모습">${esc(e.desc)}</textarea></label>
@@ -1169,8 +1256,9 @@ function dlName(e) {
 /* ───────── 동작 ───────── */
 let formPhoto = null;   // 폼에 붙여 둔 사진(base64)
 async function act(name, el, fromSheet = false) {
-    const h = house(); const ch = subj();
     const d = el.dataset;
+    if (d.who && name === 'outfit' && d.who !== st.who) st.who = d.who === 'user' ? 'user' : 'char';   // 일기에서 고른 쪽의 옷장으로
+    const h = house(); const ch = subj();
     if (name === 'backSheet') return backSheet();
     if (!goingBack) curAct = OPENERS.has(name) ? { name, data: { ...d }, fromSheet } : null;
     if (name === 'chip') {
@@ -1183,7 +1271,12 @@ async function act(name, el, fromSheet = false) {
     if (name === 'closeSheet') { closeSheet(); return; }
     if (!h) return;
     switch (name) {
-        case 'tab': st.tab = d.tab; st.page = null; toTop(); break;
+        case 'tab': if (d.tab === 'album' && st.tab !== 'album') st.albumWho = st.who; st.tab = d.tab; st.page = null; toTop(); break;
+        case 'albumWho': st.albumWho = d.val; break;
+        case 'refSheet': openSheet(refSheetHtml()); return;
+        case 'mealWho': st.mealWho = d.val; keepMeal(); return;
+        case 'shotWho': { const e = h.album.find(x => x.id === d.id); if (e) { e.who = d.val; save(); refreshSheet(); } break; }
+        case 'setMealWho': { const m = h.meals.find(x => x.id === d.id); if (m) { m.who = d.val; m.together = d.val === 'both'; save(); closeSheet(); } break; }
         case 'page': st.page = d.coll; toTop(); break;
         case 'back': st.page = null; toTop(); break;
         case 'filter': st.filter = d.f; break;
@@ -1193,18 +1286,23 @@ async function act(name, el, fromSheet = false) {
         case 'month': { const [y, m] = st.date.split('-').map(Number); st.date = dayOf(new Date(y, m - 1 + Number(d.n), 1).getTime()); break; }
         case 'add': openSheet(addSheetHtml()); return;
         case 'goMeal': closeSheet(); st.tab = 'diary'; st.page = null; st.date = today(); render(); setTimeout(() => $root.find('#ah_meal').trigger('focus'), 60); return;
-        case 'mealPhoto': { if (formPhoto) formPhoto = null; else { formPhoto = await pickPhoto(); if (formPhoto) st.together = true; } keepMeal(); return; }
-        case 'mealTogether': st.together = !st.together; keepMeal(); return;
+        case 'mealPhoto': { if (formPhoto) formPhoto = null; else formPhoto = await pickPhoto(); keepMeal(); return; }
         case 'mealGo': {
             const ta = $root.find('#ah_meal')[0]; const text = clip(ta?.value, 500);
-            if (!text && !formPhoto) return toast('warning', '무슨 밥인지 적거나 사진을 붙여 주세요');
-            const m = { id: newId(), created_at: Date.now(), text, photo: null, together: !!st.together, reply: null, reply_at: null };
+            if (!text && !formPhoto) return toast('warning', '무엇을 먹었는지 적거나 사진을 붙여 주세요');
+            const mwho = st.mealWho || st.who;
+            const m = { id: newId(), created_at: Date.now(), text, photo: null, who: mwho, together: mwho === 'both', reply: null, reply_at: null };
             try { if (formPhoto) m.photo = await uploadB64(formPhoto, 'jpg', m.id); } catch (e) { toast('error', e.message); }
-            formPhoto = null; st.together = false; if (ta) ta.value = '';
+            formPhoto = null; if (ta) ta.value = '';
             h.meals.push(m); save(); render(); askRemark('meals', m.id); return;
         }
-        case 'meal': { const m = h.meals.find(x => x.id === d.id); if (m) openSheet(`<h3>${esc(m.text || '사진으로 남긴 밥')}</h3>${m.photo ? `<img class="ah-full" src="${src(m.photo)}" alt="">` : ''}${replyHtml(m, ch.name)}<div class="ah-opt" role="button" tabindex="0" data-act="togMeal" data-id="${m.id}">${m.together ? '‘같이 먹음’ 빼기' : '‘같이 먹음’으로 바꾸기'}</div><div class="ah-opt ah-warn" role="button" tabindex="0" data-act="delMeal" data-id="${m.id}">잘못 넣었어요 · 지우기</div>`); return; }
-        case 'togMeal': { const m = h.meals.find(x => x.id === d.id); if (m) { m.together = !m.together; save(); closeSheet(); } break; }
+        case 'meal': {
+            const m = h.meals.find(x => x.id === d.id);
+            if (m) openSheet(`<h3>${esc(m.text || '사진으로 남긴 한 끼')}</h3>${m.photo ? `<img class="ah-full" src="${src(m.photo)}" alt="">` : ''}${replyHtml(m, charWho().name)}
+                <span class="ah-lbl">누가 먹었나</span><div class="ah-chips">${['char', 'user', 'both'].map(k => btn('setMealWho', esc(whoName(k)), `ah-chip ${whoMeal(m) === k ? 'ah-sel' : ''}`, `data-id="${m.id}" data-val="${k}"`)).join('')}</div>
+                <div class="ah-opt ah-warn" role="button" tabindex="0" data-act="delMeal" data-id="${m.id}">잘못 남겼어요 · 지우기</div>`);
+            return;
+        }
         case 'memoToday': st.date = today(); // 그대로 메모 시트를 연다
         // falls through
         case 'memo': { const rec = h.days.find(x => x.date === st.date) || {}; openSheet(`<h3>${dateLabel(st.date)} 메모</h3>${rec.char ? `<div class="ah-reply"><b>${esc(ch.name)}</b>${esc(rec.char)}</div>` : ''}<textarea class="ah-in" name="memo" rows="3" placeholder="그날 한 줄">${esc(rec.note)}</textarea><div class="ah-rowbtn">${ch.isUser ? '' : btn('dayLine', `${esc(ch.name)}의 한 줄 ${rec.char ? '다시 ' : ''}받기`, 'ah-no')}${btn('saveMemo', '저장', 'ah-yes')}</div>`); return; }
@@ -1214,10 +1312,12 @@ async function act(name, el, fromSheet = false) {
         case 'seed': seedHouse(); return;
         case 'seedSkip': h.seeded = true; save(); break;
         case 'refUpload': {
+            const w = d.who === 'user' ? userWho() : d.who === 'char' ? charWho() : ch;
             const b64 = await pickPhoto(); if (!b64) return;
-            const e = { id: newId(), created_at: Date.now(), file: null, kind: 'upload', source: 'uploaded', prompt: '', caption: `${ch.name} 기준 사진`, tags: [ch.name, '얼굴'], desc: `${ch.name}'s face, used as the reference for drawing`, item_ids: [], status: 'done', error: null, reference: true, favorite: false };
+            const e = { id: newId(), created_at: Date.now(), file: null, kind: 'upload', source: 'uploaded', who: w.key, prompt: '', caption: `${w.name} 기준 사진`, tags: [w.name, '얼굴'], desc: `${w.name}'s face, used as the reference for drawing`, item_ids: [], status: 'done', error: null, reference: true, favorite: false };
             try { e.file = await uploadB64(b64, 'jpg', e.id); } catch (err) { return toast('error', err.message); }
-            h.album.push(e); save(); toast('success', '기준 사진으로 넣었어요'); st.force = true; render(); st.force = false; return;
+            h.album.push(e); save(); toast('success', `${w.isUser ? '내' : w.name + '의'} 기준 사진으로 넣었어요`);
+            st.force = true; render(); st.force = false; if (sheet?.origin?.name === 'refSheet') sheet.el.innerHTML = sheetWrap(refSheetHtml()); return;
         }
         case 'who': {
             if (d.who === st.who) return;
@@ -1231,7 +1331,7 @@ async function act(name, el, fromSheet = false) {
             save(); toast('success', `「${e.name}」(으)로 보관했어요`); st.force = true; render(); st.force = false; return;
         }
         case 'arcFresh': {
-            if (!hasStuff(h)) return toast('info', '지금 집이 이미 비어 있어요.');
+            if (!hasStuff(rawHouse(ch))) return toast('info', '지금 집이 이미 비어 있어요.');
             if (!await confirmAsk('지금 집을 아카이브에 보관하고, 빈 집으로 새로 시작할까요? 보관한 집은 언제든 다시 불러올 수 있어요.', '새로 시작')) return;
             archiveNow();
             S.houses[ch.avatar] = newHouse(); S.houses[ch.avatar].settings.look = h.settings.look;
@@ -1240,7 +1340,7 @@ async function act(name, el, fromSheet = false) {
         case 'arcLoad': {
             const a = S.archive.find(x => x.id === d.id); if (!a) return;
             if (!await confirmAsk(`「${esc(a.name)}」을(를) 불러올까요? 지금 집은 아카이브에 자동으로 보관한 뒤 바꿔요.`, '불러오기')) return;
-            if (hasStuff(h)) archiveNow(`불러오기 전 · ${dateLabel(today())}`);
+            if (hasStuff(rawHouse(ch))) archiveNow(`불러오기 전 · ${dateLabel(today())}`);
             S.houses[ch.avatar] = structuredClone(a.house);
             S.houses[ch.avatar].meta = { owner: ch.avatar, ownerName: ch.name, created_at: Date.now() };
             S.houses[ch.avatar].seeded = true;
@@ -1313,9 +1413,9 @@ async function act(name, el, fromSheet = false) {
         case 'delItem': {
             const f = findItem(h, d.id); if (!f) return;
             if (!await confirmAsk(`「${esc(f.it.name)}」을(를) 완전히 지울까요? 잘못 넣었을 때만 쓰세요. 치우기는 기록이 남아요.`)) return;
-            h[f.coll] = h[f.coll].filter(x => x !== f.it);
-            for (const o of h.outfits) o.item_ids = o.item_ids.filter(i => i !== d.id);
-            h.outfits = h.outfits.filter(o => o.item_ids.length);
+            f.house[f.coll] = f.house[f.coll].filter(x => x !== f.it);
+            for (const o of f.house.outfits) o.item_ids = o.item_ids.filter(i => i !== d.id);
+            f.house.outfits = f.house.outfits.filter(o => o.item_ids.length);
             dropFile(h, f.it.image); save(); closeSheet(); break;
         }
         case 'delReply': { const f = findItem(h, d.id); if (f) { f.it.reply = null; f.it.reply_at = null; save(); refreshSheet(); } break; }
@@ -1344,7 +1444,7 @@ async function act(name, el, fromSheet = false) {
             const changed = o.item_ids.join() !== ids.join();
             o.item_ids = ids; o.note = clip(val('note'), 200);
             save(); closeSheet(); render();
-            if (changed) askRemark('outfits', o.id);
+            if (changed) askRemark('outfits', o.id);   // 내 차림에는 한마디가 없다(askRemark가 거른다)
             return;
         }
         case 'saveDate': {
@@ -1367,12 +1467,12 @@ async function act(name, el, fromSheet = false) {
             delete ta.dataset.busy;
             return;
         }
-        case 'runGen': if (startGenerate(genOptions(d.kind, d.id, false))) { closeSheet(); if (d.kind !== 'item') { st.tab = d.kind === 'room' ? 'home' : 'album'; st.page = null; st.filter = 'all'; } render(); } return;
+        case 'runGen': if (startGenerate(genOptions(d.kind, d.id, false))) { closeSheet(); if (d.kind !== 'item') { st.tab = d.kind === 'room' ? 'home' : 'album'; st.page = null; st.filter = 'all'; st.albumWho = 'all'; } render(); } return;
         case 'upload': {
             const b64 = await pickPhoto(); if (!b64) return;
-            const e = { id: newId(), created_at: Date.now(), file: null, kind: 'upload', source: 'uploaded', prompt: '', caption: '', item_ids: [], status: 'done', error: null, reference: false, favorite: false };
+            const e = { id: newId(), created_at: Date.now(), file: null, kind: 'upload', source: 'uploaded', who: st.tab === 'album' && st.albumWho !== 'all' ? st.albumWho : st.who, prompt: '', caption: '', item_ids: [], status: 'done', error: null, reference: false, favorite: false };
             try { e.file = await uploadB64(b64, 'jpg', e.id); } catch (err) { return toast('error', err.message); }
-            h.album.push(e); save(); st.tab = 'album'; st.page = null; st.filter = 'all'; render(); curAct = null; sheetStack = []; openSheet(shotSheetHtml(h, e.id), ['shot', e.id], { name: 'shot', data: { id: e.id } }); toast('info', '무슨 사진인지 태그와 설명을 적어 두면 AI가 알아봐요.'); return;
+            h.album.push(e); save(); if (st.tab !== 'album') st.albumWho = 'all'; st.tab = 'album'; st.page = null; st.filter = 'all'; render(); curAct = null; sheetStack = []; openSheet(shotSheetHtml(h, e.id), ['shot', e.id], { name: 'shot', data: { id: e.id } }); toast('info', '무슨 사진인지 태그와 설명을 적어 두면 AI가 알아봐요.'); return;
         }
         case 'fav': { const e = h.album.find(x => x.id === d.id); if (e) { e.favorite = !e.favorite; save(); refreshSheet(); } break; }
         case 'ref': { const e = h.album.find(x => x.id === d.id); if (e) { e.reference = !e.reference; save(); refreshSheet(); } break; }
@@ -1384,13 +1484,16 @@ async function act(name, el, fromSheet = false) {
             dropFile(h, e.file); save(); closeSheet(); break;
         }
         case 'avatarRef': {
+            const w = d.who === 'user' ? userWho() : d.who === 'char' ? charWho() : ch;
             try {
-                const u = await toDataUrl(ch.isUser ? `/User Avatars/${encodeURIComponent(personaAvatar)}` : `/characters/${encodeURIComponent(ch.avatar)}`);
-                const e = { id: newId(), created_at: Date.now(), file: null, kind: 'upload', source: 'uploaded', prompt: '', caption: `${ch.name} 아바타`, tags: [ch.name, '얼굴'], desc: `${ch.name}'s avatar, used as the face reference`, item_ids: [], status: 'done', error: null, reference: true, favorite: false };
+                if (w.isUser && !personaAvatar) throw new Error('no persona avatar');
+                const u = await toDataUrl(w.isUser ? `/User Avatars/${encodeURIComponent(personaAvatar)}` : `/characters/${encodeURIComponent(w.avatar)}`);
+                const e = { id: newId(), created_at: Date.now(), file: null, kind: 'upload', source: 'uploaded', who: w.key, prompt: '', caption: `${w.name} 아바타`, tags: [w.name, '얼굴'], desc: `${w.name}'s avatar, used as the face reference`, item_ids: [], status: 'done', error: null, reference: true, favorite: false };
                 e.file = await uploadB64(u.split(',')[1], 'png', e.id);
                 h.album.push(e); save(); toast('success', '아바타를 기준 사진으로 넣었어요');
             } catch (e) { toast('error', '아바타를 가져오지 못했어요'); }
-            break;
+            st.force = true; render(); st.force = false; if (sheet?.origin?.name === 'refSheet') sheet.el.innerHTML = sheetWrap(refSheetHtml());
+            return;
         }
         default: return;
     }
@@ -1404,7 +1507,7 @@ function genOptions(kind, id, dry) {
     if (kind === 'outfit') o.item_ids = chipVals('items');
     if (kind === 'item') o.item_ids = [id];
     if (kind === 'edit') { o.base_id = id; if (dry && !o.note) o.note = '…'; }
-    if (kind === 'free') { o.size = chipVals('size')[0]; o.use_reference = chipVals('useref')[0] !== '0'; o.item_ids = chipVals('items'); }
+    if (kind === 'free') { o.size = chipVals('size')[0]; o.cast = chipVals('cast')[0] || 'none'; o.place = chipVals('place')[0] || ''; o.item_ids = chipVals('items'); }
     return o;
 }
 function wire(el) {
@@ -1442,7 +1545,7 @@ function buildRoot() {
     el.id = 'athome';
     el.className = 'ah-root';
     el.innerHTML = `${btn('close', '×', 'ah-round ah-x', 'title="닫기"')}<div class="ah-main"></div>
-        <div class="ah-nav"><div class="ah-tabs">${btn('tab', '집', '', 'data-tab="home"')}${btn('tab', '일기', '', 'data-tab="diary"')}${btn('tab', '앨범', '', 'data-tab="album"')}${btn('tab', '설정', '', 'data-tab="set"')}</div>${btn('add', '+', 'ah-fab', 'title="넣어주기"')}</div>`;
+        <div class="ah-nav"><div class="ah-tabs">${btn('tab', '집', '', 'data-tab="home"')}${btn('tab', '일기', '', 'data-tab="diary"')}${btn('tab', '앨범', '', 'data-tab="album"')}${btn('tab', '설정', '', 'data-tab="set"')}</div>${btn('add', '+', 'ah-fab', 'title="넣기"')}</div>`;
     wire(el);
     $root = $(el);
 }
@@ -1451,6 +1554,7 @@ async function open() {
     if (!$root) buildRoot();
     if (mainPopup?.dlg?.open) return;
     await readPersona();
+    migratePersona();
     st.date = today();
     render();
     maybeSeed();
@@ -1516,7 +1620,7 @@ jQuery(async () => {
     $('#extensionsMenu').append(`<div id="athome_wand" class="extension_container"><div class="list-group-item flex-container flexGap5 interactable" tabindex="0"><div class="fa-solid fa-house-chimney extensionsMenuExtensionButton"></div><span>At Home</span></div></div>`);
     $('#athome_wand').on('click', () => { open(); });
     const E = c.eventTypes;
-    c.eventSource.on(E.CHAT_CHANGED, async () => { await readPersona(); st.page = null; closeSheet(); refreshPrompt(); render(); if (mainPopup?.dlg?.open) maybeSeed(); });
+    c.eventSource.on(E.CHAT_CHANGED, async () => { await readPersona(); if (mainPopup?.dlg?.open) migratePersona(); st.page = null; closeSheet(); refreshPrompt(); render(); if (mainPopup?.dlg?.open) maybeSeed(); });
     c.eventSource.on(E.GENERATION_STARTED, () => refreshPrompt());
     if (E.CHARACTER_RENAMED) c.eventSource.on(E.CHARACTER_RENAMED, (oldAvatar, newAvatar) => {
         if (S.houses[oldAvatar] && !S.houses[newAvatar]) { S.houses[newAvatar] = S.houses[oldAvatar]; delete S.houses[oldAvatar]; }
