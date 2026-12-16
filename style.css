@@ -145,7 +145,7 @@ body[data-ah-theme="dark"] .ah-root, body[data-ah-theme="dark"] .popup:has(.ah-r
 .ah-root .ah-cal.ah-month { background: var(--surface); border-radius: var(--r-card) !important; padding: 14px 12px; }
 .ah-root .ah-weekrow { display: flex; align-items: center; gap: 2px; margin-top: 4px; }
 .ah-root .ah-weekrow .ah-cal { flex: 1; padding: 4px 0 6px; }
-.ah-root .ah-nav7 { width: 26px; height: 44px; font-size: 20px; color: var(--ink3); }
+.ah-root .ah-nav7 { width: 32px; height: 44px; font-size: 20px; color: var(--ink3); }
 .ah-root .ah-week .ah-d { height: auto; gap: 4px; border-radius: 0 !important; overflow: visible; padding-bottom: 2px; width: 36px; }
 .ah-root .ah-week .ah-mark { display: none; }
 .ah-root .ah-week .ah-w7 { display: block; }
@@ -197,7 +197,10 @@ body[data-ah-theme="dark"] .ah-root, body[data-ah-theme="dark"] .popup:has(.ah-r
 .ah-root .ah-hold { aspect-ratio: 3 / 4; display: flex; align-items: center; justify-content: center; padding: 12px; text-align: center; font-size: 12px; color: var(--ink2); line-height: 1.6; }
 .ah-root .ah-hold.ah-hw { aspect-ratio: 3 / 2; }
 .ah-root .ah-hold.ah-hs { aspect-ratio: 1; }
-.ah-root .ah-fav { position: absolute; right: 10px; top: 10px; width: 28px; height: 28px; border-radius: 50%; background: var(--surface); color: var(--ink); font-size: 14px; display: flex; align-items: center; justify-content: center; }
+.ah-root .ah-fav { position: absolute; right: 4px; top: 4px; width: 40px; height: 40px; display: flex; align-items: center; justify-content: center; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.ah-root .ah-fav svg { width: 28px; height: 28px; padding: 5px; box-sizing: border-box; border-radius: 50%; background: rgba(0, 0, 0, .38); fill: none; stroke: #fff; stroke-width: 1.8; stroke-linejoin: round; }
+.ah-root .ah-fav.ah-on svg { background: var(--surface); fill: var(--ink); stroke: var(--ink); }
+.ah-root .ah-fav:focus-visible svg { outline: 2px solid var(--ink); outline-offset: 1px; }
 
 /* 시트 */
 .ah-root.ah-sheet { display: flex; flex-direction: column; gap: 0; padding: 22px 14px 18px; background: var(--bg); max-height: calc(100dvh - 3em); overflow-y: auto; }
@@ -255,7 +258,7 @@ body[data-ah-theme="dark"] .ah-root, body[data-ah-theme="dark"] .popup:has(.ah-r
 .ah-root .ah-cal { grid-template-columns: repeat(7, minmax(0, 1fr)); }
 .ah-root .ah-weekrow .ah-cal { min-width: 0; }
 .ah-root .ah-week .ah-d { width: 100%; max-width: 36px; }
-@media (max-width: 340px) { .ah-root .ah-nav7 { width: 18px; } .ah-root .ah-dhead { padding-right: 44px; gap: 6px; } .ah-root .ah-tx b { font-size: 14px; } }
+@media (max-width: 340px) { .ah-root .ah-nav7 { width: 32px; margin: 0 -9px; } .ah-root .ah-dhead { padding-right: 44px; gap: 6px; } .ah-root .ah-tx b { font-size: 14px; } }
 #athome_settings .ah-refresh { align-self: flex-start; }
 .ah-root .ah-backrow { align-self: flex-start; display: inline-flex; align-items: center; background: var(--surface); border-radius: 999px !important; padding: 8px 14px 8px 12px; min-height: 36px; font-size: 13px; font-weight: 500; margin: -6px 0 12px; }
 /* 설정 탭 */
@@ -361,3 +364,9 @@ body[data-ah-theme="dark"] .ah-root, body[data-ah-theme="dark"] .popup:has(.ah-r
 .ah-root.ah-sheet [data-for] { display: flex; flex-direction: column; gap: 8px; }
 .ah-root.ah-sheet [data-for].ah-gone { display: none !important; }
 .ah-root.ah-sheet [data-for] > .ah-lbl { display: block; font-size: 12px; letter-spacing: .04em; color: var(--ink2); margin: 14px 6px 0; }
+
+/* 창(시트) 위쪽 줄: 뒤로 + ×. 길게 스크롤해도 붙어 있다 */
+.ah-root.ah-sheet > .ah-sheetbar { position: sticky; top: -22px; z-index: 5; display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: -22px -14px 6px; padding: 10px 10px 8px 14px; background: var(--bg); }
+.ah-root.ah-sheet > .ah-sheetbar .ah-backrow { margin: 0; align-self: center; }
+.ah-root.ah-sheet > .ah-sheetbar .ah-sx { flex: none; width: 40px; height: 40px; display: flex; align-items: center; justify-content: center; cursor: pointer; }
+@media (max-width: 340px) { .ah-root .ah-sub { flex-wrap: wrap; row-gap: 6px; } .ah-root .ah-sub b { flex: 1 0 auto; } }

@@ -2,7 +2,7 @@
  * 게임이 아니다: 게이지·레벨·알림·재촉이 없다. 그림은 "뽑기"를 누를 때만 만든다. */
 
 const MODULE = 'at_home';
-const VERSION = '0.13.1';
+const VERSION = '0.14.0';
 const PROMPT_KEY = 'at_home_state';
 const MAX_JOBS = 2;
 const ctx = () => SillyTavern.getContext();
@@ -126,6 +126,10 @@ function toast(kind, msg) { try { toastr[kind](msg, 'Snap Diary'); } catch { /* 
 function save() { ctx().saveSettingsDebounced(); refreshPrompt(); }
 function btn(act, label, cls = '', attr = '') {
     return `<div role="button" tabindex="0" class="ah-btn ${cls}" data-act="${act}" ${attr}>${label}</div>`;
+}
+// 앨범 사진 구석의 별: 누르면 즐겨찾기를 넣고 뺀다(빈 별/찬 별은 글꼴에 없어서 직접 그린다)
+function favStar(e) {
+    return `<span role="button" tabindex="0" class="ah-fav ${e.favorite ? 'ah-on' : ''}" data-act="favTile" data-id="${e.id}" title="${e.favorite ? '즐겨찾기 빼기' : '즐겨찾기'}" aria-label="즐겨찾기" aria-pressed="${e.favorite ? 'true' : 'false'}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.6l2.6 5.3 5.8.8-4.2 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z"/></svg></span>`;
 }
 function icon(name) { return `<i class="fa-solid ${name}"></i>`; }
 
@@ -1077,7 +1081,7 @@ function albumHtml(h) {
     ${list.length ? `<div class="ah-album">${list.map(e => `<div role="button" tabindex="0" class="ah-shot" data-act="shot" data-id="${e.id}">
         ${e.status === 'done' && e.file ? `<img loading="lazy" decoding="async" src="${src(e.file)}" alt="${esc(e.caption)}">` : `<div class="ah-hold ${shape(e)}"></div>`}
         ${e.status === 'pending' ? '<span class="ah-wait">뽑는 중…</span>' : ''}
-        ${e.reference ? '<span class="ah-tag">기준</span>' : whoOf(e) === 'both' ? '<span class="ah-tag">같이</span>' : ''}${e.favorite ? '<span class="ah-fav">★</span>' : ''}</div>`).join('')}</div>`
+        ${e.reference ? '<span class="ah-tag">기준</span>' : whoOf(e) === 'both' ? '<span class="ah-tag">같이</span>' : ''}${e.status === 'done' && e.file ? favStar(e) : ''}</div>`).join('')}</div>`
         : `<div class="ah-empty">${f === 'ref' ? '기준 사진이 없어요.<br>집 화면 맨 위의 얼굴 칸을 눌러 넣으면 얼굴이 유지돼요.' : f === 'fav' ? '즐겨찾기한 게 없어요.' : w === 'both' ? '같이 찍은 사진이 아직 없어요.<br>사진 만들기에서 "둘 다"를 고르면 여기 모여요.' : '아직 한 장도 없어요.<br>뽑은 그림과 올린 사진이 여기 모여요.'}</div>`}`;
 }
 
@@ -1220,7 +1224,8 @@ let sheetStack = [];   // 지나온 시트들(다시 열 때 쓸 동작)
 let curAct = null;     // 지금 시트를 열고 있는 동작
 let goingBack = false;
 function sheetWrap(html) {
-    return (sheetStack.length ? '<div role="button" tabindex="0" class="ah-backrow" data-act="backSheet">‹ 뒤로</div>' : '') + html + SHEET_CLOSE;
+    // 어느 깊이의 창이든 위쪽 줄에 ×가 있다(스크롤해도 붙어 있음). 한 단계 더 들어간 창에는 뒤로도.
+    return `<div class="ah-sheetbar">${sheetStack.length ? '<div role="button" tabindex="0" class="ah-backrow" data-act="backSheet">‹ 뒤로</div>' : '<span></span>'}<div role="button" tabindex="0" class="ah-btn ah-round ah-sx" data-act="closeSheet" title="닫기" aria-label="닫기">×</div></div>` + html + SHEET_CLOSE;
 }
 function openSheet(html, key = null, origin = null) {
     const prev = sheet;
@@ -1742,6 +1747,7 @@ async function act(name, el, fromSheet = false) {
             try { e.file = await uploadB64(b64, 'jpg', e.id); } catch (err) { return toast('error', err.message); }
             h.album.push(e); save(); if (st.tab !== 'album') st.albumWho = 'all'; st.tab = 'album'; st.page = null; st.filter = 'all'; render(); curAct = null; sheetStack = []; openSheet(shotSheetHtml(h, e.id), ['shot', e.id], { name: 'shot', data: { id: e.id } }); toast('info', '무슨 사진인지 태그와 설명을 적어 두면 AI가 알아봐요.'); return;
         }
+        case 'favTile': { const e = h.album.find(x => x.id === d.id); if (e) { e.favorite = !e.favorite; save(); } break; }
         case 'fav': { const e = h.album.find(x => x.id === d.id); if (e) { e.favorite = !e.favorite; save(); refreshSheet(); } break; }
         case 'ref': { const e = h.album.find(x => x.id === d.id); if (e) { e.reference = !e.reference; save(); refreshSheet(); } break; }
         case 'delShot': {
