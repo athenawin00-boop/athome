@@ -2,12 +2,12 @@
    색은 아래 이름만 쓴다. 어둡게는 값만 뒤집는다(body[data-ah-theme]). */
 body .ah-root:is(#athome,#athome_sheet), body .popup:has(.ah-root:is(#athome,#athome_sheet)) {
     --bg: #F2F2F4; --surface: #FFFFFF; --fill: #E9E9EC; --fill2: #DCDCE0; --line: #E3E3E6;
-    --ink: #111113; --ink2: #6E6E73; --ink3: #A1A1A6; --onink: #FFFFFF; --ph: #CFCFD4; --ph2: #BDBDC3;
+    --ink: #111113; --ink2: #6E6E73; --ink3: #737378; --onink: #FFFFFF; --ph: #CFCFD4; --ph2: #BDBDC3;
     --ah-shadow: 0 8px 24px rgba(0, 0, 0, .10);
     --r-chip: 14px; --r-tile: 20px; --r-tile-l: 26px; --r-card: 28px; --r-sheet: 38px;}
 body[data-ah-theme="dark"] .ah-root:is(#athome,#athome_sheet), body[data-ah-theme="dark"] .popup:has(.ah-root:is(#athome,#athome_sheet)) {
     --bg: #000000; --surface: #1C1C1E; --fill: #2C2C2E; --fill2: #3A3A3C; --line: #2C2C2E;
-    --ink: #F5F5F7; --ink2: #98989D; --ink3: #636366; --onink: #000000; --ph: #3A3A3C; --ph2: #48484A;
+    --ink: #F5F5F7; --ink2: #98989D; --ink3: #8E8E93; --onink: #000000; --ph: #3A3A3C; --ph2: #48484A;
     --ah-shadow: 0 8px 24px rgba(0, 0, 0, .5);}
 
 /* 실리태번 팝업을 시안의 바탕으로 바꾼다 */
@@ -37,7 +37,7 @@ body[data-ah-theme="dark"] .ah-root:is(#athome,#athome_sheet), body[data-ah-them
 .ah-root:is(#athome,#athome_sheet) .ah-round { width: 36px !important; height: 36px !important; border-radius: 50% !important; background: var(--surface) !important; font-size: 20px !important; line-height: 1 !important; }
 .ah-root:is(#athome,#athome_sheet) .ah-round i { font-size: 14px !important; }
 .ah-root:is(#athome,#athome_sheet) .ah-dark, .ah-root:is(#athome,#athome_sheet) .ah-pill.ah-dark, .ah-root:is(#athome,#athome_sheet) .ah-round.ah-dark { background: var(--ink) !important; color: var(--onink) !important; font-weight: 700 !important; }
-#athome:is(#athome,#athome_sheet) .ah-x { position: absolute !important; top: 14px !important; right: 14px !important; z-index: 4 !important; box-shadow: var(--ah-shadow) !important; }
+#athome:is(#athome,#athome_sheet) .ah-x { position: absolute !important; top: 14px !important; right: 14px !important; width: 40px !important; height: 40px !important; z-index: 4 !important; box-shadow: var(--ah-shadow) !important; }
 
 /* 집: 큰 그림 */
 .ah-root:is(#athome,#athome_sheet) .ah-hero { position: relative !important; margin: -14px -14px 0 !important; height: 400px !important; max-height: 52vh !important; background: linear-gradient(160deg, var(--ph2), var(--ph)) !important; overflow: hidden !important; }
@@ -209,7 +209,7 @@ body[data-ah-theme="dark"] .ah-root:is(#athome,#athome_sheet), body[data-ah-them
 .ah-root:is(#athome,#athome_sheet).ah-sheet label .ah-in { margin-left: -6px !important; width: calc(100% + 12px) !important; }
 .ah-root:is(#athome,#athome_sheet) .ah-in:focus { box-shadow: 0 0 0 2px var(--ink) !important; }
 .ah-root:is(#athome,#athome_sheet) .ah-chips { display: flex !important; flex-wrap: wrap !important; gap: 6px !important; margin-top: 8px !important; }
-.ah-root:is(#athome,#athome_sheet) .ah-chip { padding: 9px 14px !important; border-radius: 999px !important; font-size: 14px !important; font-weight: 500 !important; color: var(--ink2) !important; background: var(--surface) !important; min-height: 38px !important; max-width: 100% !important; overflow: hidden !important; text-overflow: ellipsis !important; display: inline-block !important; line-height: 20px !important; }
+.ah-root:is(#athome,#athome_sheet) .ah-chip { padding: 8px 14px !important; border-radius: 999px !important; font-size: 14px !important; font-weight: 500 !important; color: var(--ink2) !important; background: var(--surface) !important; min-height: 36px !important; max-width: 100% !important; overflow: hidden !important; text-overflow: ellipsis !important; display: inline-block !important; line-height: 20px !important; }
 .ah-root:is(#athome,#athome_sheet) .ah-chip.ah-sel { background: var(--ink) !important; color: var(--onink) !important; font-weight: 700 !important; }
 .ah-root:is(#athome,#athome_sheet) .ah-row { display: flex !important; align-items: center !important; gap: 8px !important; margin-top: 12px !important; }
 .ah-root:is(#athome,#athome_sheet) .ah-wrap { flex-wrap: wrap !important; }
@@ -225,7 +225,7 @@ body[data-ah-theme="dark"] .ah-root:is(#athome,#athome_sheet), body[data-ah-them
 .ah-root:is(#athome,#athome_sheet) .ah-full { width: 100% !important; max-height: 46vh !important; object-fit: contain !important; border-radius: var(--r-card) !important; margin: 6px 0 10px !important; background: var(--ph) !important; }
 .ah-root:is(#athome,#athome_sheet).ah-sheet > .ah-reply { background: var(--surface) !important; border-radius: var(--r-card) !important; padding: 12px 16px !important; font-size: 16px !important; margin: 4px 0 6px !important; }
 .ah-root:is(#athome,#athome_sheet) .ah-opt { display: block !important; width: 100% !important; padding: 15px 16px !important; font-size: 15px !important; font-weight: 500 !important; background: var(--surface) !important; border-radius: var(--r-card) !important; margin-top: 10px !important; }
-.ah-root:is(#athome,#athome_sheet) .ah-opt.ah-warn { color: var(--ink2) !important; font-size: 13px !important; text-align: center !important; background: none !important; margin-top: 6px !important; }
+.ah-root:is(#athome,#athome_sheet) .ah-opt.ah-warn { color: var(--ink2) !important; font-size: 14px !important; text-align: center !important; background: none !important; margin-top: 6px !important; }
 .ah-root:is(#athome,#athome_sheet) .ah-opt.ah-quiet { color: var(--ink2) !important; background: none !important; text-align: center !important; font-size: 14px !important; margin-top: 6px !important; }
 .ah-root:is(#athome,#athome_sheet) .ah-qa { display: grid !important; grid-template-columns: 1fr 1fr !important; gap: 10px !important; margin-top: 6px !important; }
 .ah-root:is(#athome,#athome_sheet) .ah-qa-b { background: var(--surface) !important; border-radius: var(--r-card) !important; padding: 16px !important; min-height: 72px !important; }
@@ -392,3 +392,5 @@ body[data-ah-theme="dark"] .ah-root:is(#athome,#athome_sheet), body[data-ah-them
 .ah-root:is(#athome,#athome_sheet) small { color: inherit !important; opacity: .7 !important; }
 .ah-root:is(#athome,#athome_sheet) option { color: #111113 !important; background: #FFFFFF !important; }
 .ah-root:is(#athome,#athome_sheet):focus, .ah-root:is(#athome,#athome_sheet):focus-visible { outline: 0 !important; }
+.ah-root:is(#athome,#athome_sheet) .ah-busy { opacity: .45 !important; pointer-events: none !important; }
+.ah-root:is(#athome,#athome_sheet) input.ah-in:is([type="date"],[type="time"]) { height: 52px !important; min-height: 52px !important; }

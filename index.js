@@ -2,7 +2,7 @@
  * 게임이 아니다: 게이지·레벨·알림·재촉이 없다. 그림은 "뽑기"를 누를 때만 만든다. */
 
 const MODULE = 'at_home';
-const VERSION = '0.17.0';
+const VERSION = '0.18.0';
 const PROMPT_KEY = 'at_home_state';
 const MAX_JOBS = 2;
 const ctx = () => SillyTavern.getContext();
@@ -125,6 +125,7 @@ let $root = null;      // 메인 화면
 let mainPopup = null;
 let sheet = null;      // 열려 있는 시트 { el, popup }
 const st = { mealType: 'etc', photoKeep: true, genPreset: null, drafting: false, sub: null, who: 'char', albumWho: 'all', mealWho: null, seeding: new Set(), seedFailed: new Set(), customModel: false, force: false, together: false, tab: 'home', page: null, date: today(), filter: 'all', cal: false, jobs: new Set(), busy: new Set() };
+Object.assign(st, { ctl: new Map(), acting: new Set(), lastFail: null, lost: 0 });   // 뽑는 중인 요청(끊기용), 처리 중인 버튼, 마지막 실패, 끊긴 장수
 
 /* ───────── 작은 도구 ───────── */
 function pad(n) { return String(n).padStart(2, '0'); }
@@ -202,7 +203,9 @@ function src(p) { return p ? encodeURI(p.startsWith('/') ? p : '/' + p) : ''; }
 function clip(s, n) { s = String(s ?? '').trim(); return s.length > n ? s.slice(0, n) : s; }
 function dateLabel(d) { const [y, m, dd] = d.split('-').map(Number); return `${m}월 ${dd}일 ${WEEK[mkDate(y, m - 1, dd).getDay()]}요일`; }
 function shiftDate(d, n) { const [y, m, dd] = d.split('-').map(Number); return dayOf(mkDate(y, m - 1, dd + n).getTime()); }
-function toast(kind, msg) { try { toastr[kind](msg, 'Snap Diary'); } catch { /* 알림 없음 */ } }
+function toast(kind, msg, opt) { try { toastr[kind](msg, 'Snap Diary', opt); } catch { /* 알림 없음 */ } }
+/** 끝날 때까지 떠 있는 알림. 돌려주는 함수를 부르면 사라진다 */
+function working(msg) { let t = null; try { t = toastr.info(msg, 'Snap Diary', { timeOut: 0, extendedTimeOut: 0, tapToDismiss: false }); } catch { /* 알림 없음 */ } return () => { try { if (t) toastr.clear(t, { force: true }); } catch { /* 이미 사라짐 */ } }; }
 function save() { persist(); refreshPrompt(); }
 /* ───────── 글 자료 보관: settings.json 밖의 파일 ─────────
    실리태번은 settings.json을 자주 통째로 읽고 쓴다. 집(일기·옷·물건·앨범 글)과 저장 칸은 집마다·칸마다
@@ -551,13 +554,17 @@ function aboutOf(h, x, coll) {
 }
 
 /* ───────── 사진 저장 ───────── */
-async function uploadB64(b64, format, name) {
-    const r = await fetch('/api/images/upload', {
-        method: 'POST', headers: ctx().getRequestHeaders(),
-        body: JSON.stringify({ image: b64, format, ch_name: folder(), filename: name }),
-    });
-    if (!r.ok) throw new Error(`사진을 저장하지 못했어요 (${r.status})`);
-    return (await r.json()).path;
+async function uploadB64(b64, format, name, quiet = false) {
+    const done = quiet ? () => {} : working('사진을 올리는 중…');
+    try {
+        const r = await fetch('/api/images/upload', {
+            method: 'POST', headers: ctx().getRequestHeaders(),
+            body: JSON.stringify({ image: b64, format, ch_name: folder(), filename: name }),
+        });
+        if (!r.ok) throw new Error(`사진을 저장하지 못했어요 (${r.status}).`);
+        return (await r.json()).path;
+    } catch (e) { throw e instanceof TypeError ? new Error('사진을 저장하지 못했어요. 연결을 확인해 주세요.') : e; }
+    finally { done(); }
 }
 function fileInUse(_h, p) {
     if (!p) return true;
@@ -599,7 +606,8 @@ function pickPhoto() {
         inp.addEventListener('change', async () => {
             const f = inp.files?.[0];
             if (!f) return finish(null);
-            try { finish(await readPhoto(f)); } catch (e) { toast('error', e.message); finish(null); }
+            const done = working('사진을 읽는 중…');
+            try { finish(await readPhoto(f)); } catch (e) { toast('error', e.message); finish(null); } finally { done(); }
         });
         inp.addEventListener('cancel', e => { e.stopPropagation(); finish(null); });   // 그냥 두면 창(dialog)까지 올라가서 실리태번이 창을 닫아 버린다
         for (const t of ['click', 'change', 'input', 'close']) inp.addEventListener(t, e => e.stopPropagation());
@@ -1004,7 +1012,7 @@ async function callImageApi(job0) {
         if (!S.geminiKey) throw new Error('Gemini API 키가 없어요. 설정 탭에서 넣어 주세요.');
         const parts = [{ text: job.prompt }, ...refs.map(u => ({ inline_data: { mime_type: u.slice(5, u.indexOf(';')), data: u.split(',')[1] } }))];
         const send = cfg => fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(S.geminiModel)}:generateContent`, {
-            method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': S.geminiKey },
+            method: 'POST', signal: job.signal, headers: { 'Content-Type': 'application/json', 'x-goog-api-key': S.geminiKey },
             body: JSON.stringify({ contents: [{ parts }], generationConfig: { responseModalities: ['TEXT', 'IMAGE'], ...cfg } }),
         });
         let r = await send({ responseFormat: { image: { aspectRatio: job.aspect } } });
@@ -1020,7 +1028,7 @@ async function callImageApi(job0) {
     if (S.provider === 'nai') {
         // 실리태번 서버가 대신 보내 준다: API 연결에 넣어 둔 NovelAI 키를 쓴다
         const [w, hh] = job.size.split('x').map(Number);
-        const r = await fetch('/api/novelai/generate-image', { method: 'POST', headers: ctx().getRequestHeaders(), body: JSON.stringify({ prompt: job.prompt, model: S.naiModel, sampler: 'k_euler_ancestral', scheduler: 'karras', steps: Math.min(50, Math.max(1, Number(S.naiSteps) || 28)), scale: Number(S.naiScale) || 5, width: w, height: hh, negative_prompt: S.naiNegative || '' }) });
+        const r = await fetch('/api/novelai/generate-image', { method: 'POST', signal: job.signal, headers: ctx().getRequestHeaders(), body: JSON.stringify({ prompt: job.prompt, model: S.naiModel, sampler: 'k_euler_ancestral', scheduler: 'karras', steps: Math.min(50, Math.max(1, Number(S.naiSteps) || 28)), scale: Number(S.naiScale) || 5, width: w, height: hh, negative_prompt: S.naiNegative || '' }) });
         if (r.status === 400) throw new Error('실리태번에 NovelAI 키가 없어요. 실리태번의 API 연결(NovelAI)에 키를 먼저 넣어 주세요.');
         if (!r.ok) throw new Error(`NovelAI가 그림을 주지 않았어요 (${r.status}). 구독 상태와 모델, 그림 크기를 확인해 주세요.`);
         const b64 = (await r.text()).trim();
@@ -1040,7 +1048,7 @@ async function callImageApi(job0) {
         const headers = { 'Content-Type': 'application/json' };
         if (S.compatKey) headers.Authorization = 'Bearer ' + S.compatKey;
         const base = S.compatBase.replace(/\/+$/, '');
-        const send = extra => fetch(`${base}/images/${refs.length ? 'edits' : 'generations'}`, { method: 'POST', headers, body: JSON.stringify({ model: S.compatModel, prompt: job.prompt, n: 1, ...(refs.length ? { images: refs.map(u => ({ image_url: u })) } : {}), ...extra }) });
+        const send = extra => fetch(`${base}/images/${refs.length ? 'edits' : 'generations'}`, { method: 'POST', signal: job.signal, headers, body: JSON.stringify({ model: S.compatModel, prompt: job.prompt, n: 1, ...(refs.length ? { images: refs.map(u => ({ image_url: u })) } : {}), ...extra }) });
         let r = await send({ size: job.size, response_format: 'b64_json' });
         if (r.status === 400 || r.status === 422) r = await send({ size: job.size });   // response_format을 모르는 곳
         if (r.status === 400 || r.status === 422) r = await send({});                   // size를 모르는 곳
@@ -1057,7 +1065,7 @@ async function callImageApi(job0) {
     const body = { model: S.openaiModel, prompt: job.prompt, size: job.size, quality: S.quality, n: 1 };
     if (refs.length) body.images = refs.map(u => ({ image_url: u }));
     const r = await fetch(`${S.openaiBase.replace(/\/+$/, '')}/images/${refs.length ? 'edits' : 'generations'}`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + S.openaiKey }, body: JSON.stringify(body),
+        method: 'POST', signal: job.signal, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + S.openaiKey }, body: JSON.stringify(body),
     });
     if (!r.ok) throw await apiError(r);
     const item = (await r.json())?.data?.[0] || {};
@@ -1065,29 +1073,71 @@ async function callImageApi(job0) {
     if (item.url) { const u = await toDataUrl(item.url); return { b64: u.split(',')[1], format: 'png' }; }
     throw new Error('이미지 API가 그림을 돌려주지 않았어요');
 }
+const JOB_LIMIT_MS = 5 * 60 * 1000;
+/** 뽑기 전에 바로 알 수 있는 문제(키·주소 없음) */
+function providerProblem() {
+    if (S.provider === 'gemini') return S.geminiKey ? '' : 'Gemini API 키가 없어요. 설정 탭에서 넣어 주세요.';
+    if (S.provider === 'compat') return S.compatBase ? '' : 'API 주소가 없어요. 설정 탭에서 넣어 주세요.';
+    if (S.provider === 'nai' || S.provider === 'st') return '';
+    return S.openaiKey ? '' : 'OpenAI API 키가 없어요. 설정 탭에서 넣어 주세요.';
+}
+/** 뽑는 중에는 집을 통째로 바꾸는 일(불러오기·새로 시작·저장)을 막는다: 나온 사진이 갈 곳을 잃는다 */
+function jobsBusy() { if (!st.jobs.size) return false; toast('info', '사진을 뽑는 중이에요. 다 나온 뒤에 해 주세요.'); return true; }
+function failSheetHtml() {
+    const f = st.lastFail; if (!f) return null;
+    return `<h3>뽑지 못했어요</h3><div class="ah-big">${esc(f.err)}</div>
+        <div class="ah-dim">고른 것과 적어 둔 내용은 그대로 있어요. 누를 때마다 API 요금이 나가요.</div>
+        ${btn('retryGen', '같은 내용으로 다시 뽑기', 'ah-yes ah-wide')}`;
+}
 function startGenerate(o) {
     const h = house();
     if (!h) return false;
     if (st.jobs.size >= MAX_JOBS) { toast('info', `한 번에 ${MAX_JOBS}장까지만 뽑아요. 조금 기다려 주세요.`); return false; }
+    const pp = providerProblem(); if (pp) { toast('warning', pp); return false; }
     let job;
     try { job = buildJob(h, o); } catch (e) { toast('warning', e.message); return false; }
+    const whoAt = st.who;
     const entry = { id: newId(), created_at: Date.now(), sd: today(), stm: storyNow().time, file: null, kind: job.kind, source: 'generated', who: job.who || st.who, gen: { kind: o.kind, item_ids: o.item_ids || [], cast: o.cast, place: o.place, size: o.size, note: o.note || '', base_id: o.base_id, extra: o.extra, entry_id: o.entry_id, wear: o.wear, frame: o.frame }, prompt: job.prompt || '', caption: job.caption, item_ids: job.item_ids, status: 'pending', error: null, reference: false, favorite: false };
     h.album.push(entry);
     st.jobs.add(entry.id);
+    const ac = new AbortController(); job.signal = ac.signal; st.ctl.set(entry.id, ac);
+    const timer = setTimeout(() => ac.abort('timeout'), JOB_LIMIT_MS);   // 응답이 없으면 자리를 풀어 준다
     save(); render();
     (async () => {
         let p = null, err = null;
-        try { job.prompt = await finalPrompt(h, job); entry.prompt = job.prompt; const got = await callImageApi(job); entry.desc = job.written || job.body || ''; entry.tags = [...new Set([...(job.tagNames || []), ...namesOf(h, job.item_ids)].filter(Boolean))]; if (got.path) p = got.path; else { const img = await compact(got); p = await uploadB64(img.b64, img.format, entry.id); } }
-        catch (e) { err = clip(e?.message || String(e), 500); console.error('[Snap Diary] 그림 뽑기 실패', e); }
+        const stop = () => { if (ac.signal.aborted) throw new Error('aborted'); };
+        const work = (async () => {
+            job.prompt = await finalPrompt(h, job); entry.prompt = job.prompt; stop();
+            const got = await callImageApi(job); stop();
+            entry.desc = job.written || job.body || ''; entry.tags = [...new Set([...(job.tagNames || []), ...namesOf(h, job.item_ids)].filter(Boolean))];
+            if (got.path) return got.path;
+            const img = await compact(got); stop();
+            return await uploadB64(img.b64, img.format, entry.id, true);
+        })();
+        work.catch(() => {});
+        try { p = await Promise.race([work, new Promise((_, rej) => ac.signal.addEventListener('abort', () => rej(new Error('aborted'))))]); }
+        catch (e) {
+            err = ac.signal.aborted ? (ac.signal.reason === 'timeout' ? '5분 동안 응답이 없어서 멈췄어요. 요금이 나갔는지는 API의 사용 내역에서 확인해 주세요.' : '취소했어요.') : clip(e?.message || String(e), 500);
+            if (!ac.signal.aborted) console.error('[Snap Diary] 그림 뽑기 실패', e);
+        }
+        clearTimeout(timer); st.ctl.delete(entry.id);
         st.jobs.delete(entry.id);
         if (!h.album.includes(entry)) { if (p) { entry.file = null; dropFile(h, p); } return; }   // 기다리는 사이에 지움
+        const what = isPeople(entry) ? '사진' : '그림';
         if (p) {
             entry.file = p; entry.status = 'done';
             if (job.kind === 'item') { const f = findItem(h, job.item_ids[0]); if (f) { const old = f.it.image; f.it.image = p; dropFile(h, old); } }
             if (o.entry_id) { const m = h.meals.find(x => x.id === o.entry_id); if (m) m.shot = entry.id; }   // 일기의 그 기록에 붙인다
-            toast('success', `그림이 나왔어요: ${entry.caption || KINDS[entry.kind]}`);
+            toast('success', `${what}이 나왔어요: ${entry.caption || KINDS[entry.kind]}`);
             if (o.kind === 'face' && mainPopup?.dlg?.open && !sheet) { save(); render(); curAct = null; sheetStack = []; openSheet(shotSheetHtml(h, entry.id), ['shot', entry.id], { name: 'shot', data: { id: entry.id } }); toast('info', '마음에 들면 "기준 사진으로"를, 아니면 "다시 뽑기"를 눌러 주세요.'); return; }
-        } else { h.album = h.album.filter(x => x !== entry); toast('error', '그림을 뽑지 못했어요. ' + err); }   // 실패한 것은 앨범에 남기지 않는다
+        } else {
+            h.album = h.album.filter(x => x !== entry);   // 실패한 것은 앨범에 남기지 않는다
+            st.lastFail = { o, who: whoAt, err };          // 같은 내용으로 다시 뽑을 수 있게 남겨 둔다
+            save(); render();
+            if (mainPopup?.dlg?.open && !sheet) { curAct = null; sheetStack = []; openSheet(failSheetHtml()); }
+            else toast('error', `${what}을 뽑지 못했어요. ${err}`, { timeOut: 15000, extendedTimeOut: 5000 });
+            return;
+        }
         save(); render(); refreshSheet();
     })();
     return true;
@@ -1095,7 +1145,7 @@ function startGenerate(o) {
 function failStaleJobs() {
     let n = 0;
     for (const h of Object.values(S.houses)) for (const e of h.album || []) {
-        if ((e.status === 'pending' && !st.jobs.has(e.id)) || e.status === 'failed') { e.status = 'drop'; n++; }
+        if ((e.status === 'pending' && !st.jobs.has(e.id)) || e.status === 'failed') { if (e.status === 'pending') st.lost++; e.status = 'drop'; n++; }
     }
     if (n) { for (const h of [...Object.values(S.houses), ...(S.archive || []).flatMap(a => [a.char, a.user]).filter(Boolean)]) if (h.album) h.album = h.album.filter(e => e.status !== 'drop'); persist(); }
 }
@@ -1193,7 +1243,7 @@ function homeHtml(h, ch) {
     <div class="ah-homebody">${line}${startCards(h, ch)}<div class="ah-bento">
         <div class="ah-w ah-photo ah-span2">
             ${pic ? `<img loading="lazy" decoding="async" src="${src(pic.file)}" alt="최근 사진" role="button" data-act="shot" data-id="${pic.id}">` : ''}<span class="ah-tag">최근 사진</span>
-            ${btn('gen', '사진 만들기', 'ah-pill ah-cta', 'data-kind="free"')}
+            ${btn('gen', `${icon('fa-wand-magic-sparkles')} 사진 만들기`, 'ah-pill ah-cta', 'data-kind="free"')}
             ${picBusy ? '<span class="ah-wait">뽑는 중…</span>' : ''}
         </div>
         <div role="button" tabindex="0" class="ah-w ah-box" data-act="page" data-coll="wardrobe"><div class="ah-hd">옷장 <i>${ward.length}</i></div>${thumbs(ward)}${fitNames.length ? `<div class="ah-fit">오늘 · ${esc(fitNames.join(', '))}</div>` : ''}</div>
@@ -1212,12 +1262,12 @@ function pageHtml(h, ch) {
         const done = kind === 'outfit' ? latestPeople(h, ch.key) : latest(h, kind), busy = h.album.some(e => e.status === 'pending' && (kind === 'outfit' ? isPeople(e) : e.kind === kind));
         body += `<div class="ah-slim">${done ? `<img loading="lazy" decoding="async" src="${src(done.file)}" alt="" role="button" data-act="shot" data-id="${done.id}">` : ''}
             <span>${busy ? '그림을 뽑는 중…' : done ? `${shortDate(done)}에 뽑은 ${kind === 'outfit' ? '사진' : '방 그림'}` : kind === 'outfit' ? '아직 뽑은 사진이 없어요.' : '아직 방 그림이 없어요.'}</span>
-            ${kind === 'room' && done ? btn('regen', `${icon('fa-rotate')} 다시 뽑기`, 'ah-pill ah-soft', `data-id="${done.id}"`) : (kind === 'outfit' ? btn('gen', '사진 만들기', 'ah-pill ah-soft', 'data-kind="free" data-frame="full"') : btn('gen', '방 그림 뽑기', 'ah-pill ah-soft', 'data-kind="room"'))}</div>`;
+            ${kind === 'room' && done ? btn('regen', `${icon('fa-rotate')} 다시 뽑기`, 'ah-pill ah-soft', `data-id="${done.id}"`) : (kind === 'outfit' ? btn('gen', `${icon('fa-wand-magic-sparkles')} 사진 만들기`, 'ah-pill ah-soft', 'data-kind="free" data-frame="full"') : btn('gen', '방 그림 뽑기', 'ah-pill ah-soft', 'data-kind="room"'))}</div>`;
     }
     if (coll === 'wardrobe') {
         const o = todayOutfit(h);
         const names = o ? namesOf(h, o.item_ids) : [];
-        body += `<div class="ah-wear"><div class="ah-h">오늘 차림${btn('outfit', names.length ? '바꾸기' : '고르기', 'ah-pill ah-soft')}</div>
+        body += `<div class="ah-wear"><div class="ah-h">오늘 차림${btn('outfit', `${icon('fa-shirt')} ${names.length ? '바꾸기' : '고르기'}`, 'ah-pill ah-soft')}</div>
             <div class="ah-wnames ${names.length ? '' : 'ah-none'}">${names.length ? esc(names.join(', ')) + (o.note ? ' · ' + esc(o.note) : '') : '그림 없이 오늘 입은 것만 정해 둘 수 있어요.'}</div>${o ? replyHtml(o, ch.name) : ''}</div>`;
     }
     const cats = [...def.cats];
@@ -1262,7 +1312,7 @@ function diaryHtml(h, ch) {
     const big = week ? `<div class="ah-num">${dd}</div><div class="ah-tx"><b>${m}월 · ${WEEK[wd]}요일</b><span>${isToday ? '오늘' : y + '년'}</span></div>` : `<div class="ah-mo">${m}월<small>${y}</small></div>`;
     const ctl = (isToday ? '' : btn('date', '오늘', 'ah-pill', `data-date="${today()}"`))
         + (week ? '' : btn('month', '‹', 'ah-round', 'data-n="-1" title="이전 달"') + btn('month', '›', 'ah-round', 'data-n="1" title="다음 달"'))
-        + btn('cal', week ? '달 전체' : '접기', 'ah-pill');
+        + btn('cal', `${icon('fa-calendar')} ${week ? '달 전체' : '접기'}`, 'ah-pill');
     let list = '', shots = '';
     for (const e of evs) {
         const shotOf = e.type === 'meal' ? h.album.find(x => x.id === e.meal.shot && x.file) : null;
@@ -1286,7 +1336,7 @@ function diaryHtml(h, ch) {
         <textarea id="ah_meal" rows="2" placeholder="${mw === 'both' ? '둘이 오늘 뭐 했어?' : esc(whoName(mw)) + ', 오늘 뭐 했어?'}" aria-label="오늘 한 일"></textarea>
         ${formPhoto ? `<div class="ah-crow ah-photorow"><span class="ah-thumb"><img src="data:image/jpeg;base64,${formPhoto}" alt="붙인 사진">${btn('mealPhoto', '×', 'ah-thumbx', 'title="사진 빼기"')}</span>
             <div class="ah-tchips">${btn('photoKeep', '기록에 사진도 남기기', `ah-link ${st.photoKeep ? 'ah-sel' : ''}`, 'data-val="1"')}${btn('photoKeep', '그림 뽑을 때 참고로만', `ah-link ${st.photoKeep ? '' : 'ah-sel'}`, 'data-val="0"')}</div></div>` : ''}
-        <div class="ah-bar">${formPhoto ? '' : btn('mealPhoto', `${icon('fa-camera')} 사진 붙이기`, 'ah-link')}${btn('fromChat', st.drafting ? '읽는 중…' : `${icon('fa-comments')} 채팅에서 가져오기`, 'ah-link')}${btn('mealGo', '남기기', 'ah-go')}</div></div>` : ''}
+        <div class="ah-bar">${formPhoto ? '' : btn('mealPhoto', `${icon('fa-upload')} 사진 올리기`, 'ah-link')}${btn('fromChat', st.drafting ? '읽는 중…' : `${icon('fa-comments')} 채팅에서 가져오기`, 'ah-link')}${btn('mealGo', '남기기', 'ah-go')}</div></div>` : ''}
     <div class="ah-wgrid">
         <div role="button" tabindex="0" class="ah-trow ah-span2" data-act="memo"><span class="ah-k">오늘의 한 줄</span><span class="ah-v ${rec.note ? '' : 'ah-none'}">${rec.note ? `<span class="ah-mine">${esc(rec.note)}</span>` : isToday ? '오늘 한 줄 남기기' : '이 날 한 줄 남기기'}
             ${st.busy.has('day:' + d) ? `<div class="ah-reply ah-dim">${esc(cname)}의 한 줄을 기다리는 중…</div>` : rec.char ? `<div class="ah-reply"><b>${esc(cname)}</b>${esc(rec.char)}</div>` : ''}</span></div>
@@ -1320,14 +1370,14 @@ function albumHtml(h) {
     const f = st.filter, w = st.albumWho;
     const list = h.album.filter(e => (w === 'all' || whoOf(e) === w) && (f === 'all' || (f === 'fav' ? e.favorite : f === 'ref' ? e.reference : f === 'people' ? isPeople(e) : f === 'parts' ? (e.kind !== 'upload' && !isPeople(e)) : e.kind === f))).sort((a, b) => b.created_at - a.created_at);
     const shape = e => e.kind === 'room' ? 'ah-hw' : e.kind === 'item' ? 'ah-hs' : '';
-    return `<div class="ah-sub"><b>앨범</b>${btn('gen', '사진 만들기', 'ah-pill', 'data-kind="free"')}${btn('upload', '사진 올리기', 'ah-pill')}</div>
+    return `<div class="ah-sub"><b>앨범</b>${btn('gen', `${icon('fa-wand-magic-sparkles')} 사진 만들기`, 'ah-pill', 'data-kind="free"')}${btn('upload', `${icon('fa-upload')} 사진 올리기`, 'ah-pill')}</div>
     <div class="ah-who ah-who4">${[['all', '전체'], ['char', whoName('char')], ['user', whoName('user')], ['both', '같이']].map(([k, v]) => btn('albumWho', esc(v), `ah-whob ${k === w ? 'ah-sel' : ''}`, `data-val="${k}"`)).join('')}</div>
     <div class="ah-filters">${Object.entries(filters).map(([k, v]) => btn('filter', v, `ah-fchip ${k === f ? 'ah-sel' : ''}`, `data-f="${k}"`)).join('')}</div>
     ${list.length ? `<div class="ah-album">${[0, 1].map(col => `<div class="ah-acol">${list.filter((e, n) => n % 2 === col).map(e => `<div role="button" tabindex="0" class="ah-shot" data-act="shot" data-id="${e.id}">
         ${e.status === 'done' && e.file ? `<img loading="lazy" decoding="async" src="${src(e.file)}" alt="${esc(e.caption)}">` : `<div class="ah-hold ${shape(e)}"></div>`}
         ${e.status === 'pending' ? '<span class="ah-wait">뽑는 중…</span>' : ''}
         ${e.reference ? '<span class="ah-tag">기준</span>' : whoOf(e) === 'both' ? '<span class="ah-tag">같이</span>' : ''}${e.status === 'done' && e.file ? favStar(e) : ''}</div>`).join('')}</div>`).join('')}</div>`
-        : `<div class="ah-empty">${f === 'ref' ? '기준 사진이 없어요.<br>집 화면 맨 위의 얼굴 칸을 눌러 넣으면 얼굴이 유지돼요.' : f === 'fav' ? '즐겨찾기한 게 없어요.' : w === 'both' ? '같이 찍은 사진이 아직 없어요.<br>사진 만들기에서 "둘 다"를 고르면 여기 모여요.' : '아직 한 장도 없어요.<br>뽑은 그림과 올린 사진이 여기 모여요.'}</div>`}`;
+        : `<div class="ah-empty">${f === 'ref' ? '기준 사진이 없어요.<br>집 화면 맨 위의 얼굴 칸을 눌러 넣으면 얼굴이 유지돼요.' : f === 'fav' ? '즐겨찾기한 게 없어요.' : w === 'both' ? '같이 찍은 사진이 아직 없어요.<br>사진 만들기에서 "둘 다"를 고르면 여기 모여요.' : '아직 한 장도 없어요.<br>만든 사진·그림과 올린 사진이 여기 모여요.'}</div>`}`;
 }
 
 /* ───────── 화면: 설정 ───────── */
@@ -1351,7 +1401,7 @@ function setHtml(h, ch) {
         return `<div class="ah-person"><b>${esc(w.name)}</b>
         <span class="ah-lbl2">기준 사진 (얼굴을 맞추는 데 씀 · 최대 4장)</span>
         <div class="ah-refs">${h.album.filter(e => e.reference && e.file && whoOf(e) === key).slice(-4).map(e => `<img role="button" tabindex="0" data-act="shot" data-id="${e.id}" src="${src(e.file)}" alt="기준 사진">`).join('') || '<em>아직 없어요</em>'}</div>
-        <div class="ah-row ah-wrap">${btn('refUpload', `${icon('fa-upload')} 기준 사진 넣기`, 'ah-pill ah-soft', `data-who="${key}"`)}${btn('avatarRef', `${icon('fa-user')} 아바타 쓰기`, 'ah-pill ah-soft', `data-who="${key}"`)}</div>
+        <div class="ah-row ah-wrap">${btn('refUpload', `${icon('fa-upload')} 사진 올리기`, 'ah-pill ah-soft', `data-who="${key}"`)}${btn('avatarRef', `${icon('fa-user')} 아바타 쓰기`, 'ah-pill ah-soft', `data-who="${key}"`)}</div>
         <label>생김새 (그림용)${ta(sc, 'look', hh.settings.look, '머리, 체형, 인상 등. 영어로 적으면 더 잘 따라요')}</label>
         <label>어떤 집인지${ta(sc, 'place', hh.settings.place, '오래된 원룸, 바닷가 오두막 등')}</label></div>`; };
     return `<div class="ah-sub"><b>설정</b></div>
@@ -1405,7 +1455,7 @@ function setHtml(h, ch) {
         <label>고정: 인물 사진의 스냅 느낌 (시선·구도는 장마다 바뀜)${ta('fx', 'candid', S.fixed.candid, '', 4)}</label>
         <label>고정: 물건 그림의 시점${ta('fx', 'item', S.fixed.item, '', 3)}</label>
         <label>고정: 시트 기반 기준 얼굴 (증명사진)${ta('fx', 'face', S.fixed.face, '', 4)}</label>
-        <div class="ah-row">${btn('fixedReset', '고정 프롬프트를 기본값으로', 'ah-pill ah-soft')}</div>
+        <div class="ah-row">${btn('fixedReset', `${icon('fa-rotate-left')} 고정 프롬프트를 기본값으로`, 'ah-pill ah-soft')}</div>
     </div>
     <div class="ah-setcard" id="ah_sec_room"><h4>방 구도</h4>
         ${chips('h', 'roomView', Object.entries(VIEWS).map(([k, v]) => [k, v[0]]), hs.roomView in VIEWS ? hs.roomView : 'wide')}
@@ -1564,7 +1614,7 @@ async function confirmAsk(msg, ok = '지우기') {
 function refSheetHtml() {
     const row = key => { const n = faces(null, key).length; return `<div class="ah-setcard"><h4>${esc(whoName(key))}</h4><div class="ah-dim">${n ? `지금 ${n}장 (최대 4장까지 씀)` : '아직 없어요'}</div>
         <div class="ah-row ah-wrap">${btn('refUpload', `${icon('fa-upload')} 사진 올리기`, 'ah-pill ah-dark', `data-who="${key}"`)}${btn('avatarRef', `${icon('fa-user')} 아바타 쓰기`, 'ah-pill ah-soft', `data-who="${key}"`)}${btn('faceGen', `${icon('fa-wand-magic-sparkles')} 시트 기반으로 만들기`, 'ah-pill ah-soft', `data-who="${key}"`)}</div></div>`; };
-    return `<h3>기준 사진</h3><div class="ah-dim">얼굴이 잘 보이는 사진을 넣어 두면, 그림을 뽑을 때 같이 보내서 그 얼굴에 맞춰 그려요. 둘이 같이 뽑으려면 양쪽 다 넣어 주세요. 사진이 없으면 "시트 기반으로 만들기"로 캐릭터 시트(페르소나 시트)에서 증명사진처럼 한 장 뽑을 수 있어요.</div>${row('char')}${row('user')}`;
+    return `<h3>기준 사진</h3><div class="ah-dim">얼굴이 잘 보이는 사진을 넣어 두면, 사진을 만들 때 같이 보내서 그 얼굴에 맞춰 그려요. 둘이 같이 뽑으려면 양쪽 다 넣어 주세요. 사진이 없으면 "시트 기반으로 만들기"로 캐릭터 시트(페르소나 시트)에서 증명사진처럼 한 장 뽑을 수 있어요.</div>${row('char')}${row('user')}`;
 }
 function itemFormHtml(coll, it = null) {
     const def = COLLS[coll];
@@ -1573,7 +1623,7 @@ function itemFormHtml(coll, it = null) {
         <span class="ah-lbl">종류</span>${chipsHtml('category', def.cats.map(c => [c, c]), it?.category || def.cats[0])}
         ${coll === 'room' ? `<label>놓는 자리<input class="ah-in" name="spot" value="${esc(it?.spot)}"></label>` : ''}
         <label>메모<textarea class="ah-in" name="note" rows="2">${esc(it?.note)}</textarea></label>
-        ${it ? '' : `<div class="ah-row">${btn('formPhoto', `${icon('fa-image')} 사진 붙이기`, 'ah-pill')}<span class="ah-dim" data-photo-state>사진 없음</span></div>`}
+        ${it ? '' : `<div class="ah-row">${btn('formPhoto', `${icon('fa-upload')} 사진 올리기`, 'ah-pill')}<span class="ah-dim" data-photo-state>사진 없음</span></div>`}
         ${btn(it ? 'saveItemEdit' : 'saveItem', it ? '저장' : '넣기', 'ah-yes ah-wide', `data-coll="${coll}" data-id="${it?.id || ''}"`)}`;
 }
 function itemSheetHtml(h, id) {
@@ -1587,17 +1637,17 @@ function itemSheetHtml(h, id) {
         ${replyHtml(it, ch?.name || '')}
         <div class="ah-row ah-wrap">
             ${btn('editItem', `${icon('fa-pen')} 고치기`, 'ah-pill', `data-id="${id}"`)}
-            ${btn('itemPhoto', `${icon('fa-image')} 사진 ${it.image ? '바꾸기' : '붙이기'}`, 'ah-pill', `data-id="${id}"`)}
+            ${btn('itemPhoto', `${icon('fa-upload')} 사진 ${it.image ? '바꾸기' : '올리기'}`, 'ah-pill', `data-id="${id}"`)}
             ${btn('gen', `${icon('fa-wand-magic-sparkles')} 그림으로 뽑기`, 'ah-pill', `data-kind="item" data-id="${id}"`)}
-            ${it.reply ? btn('delReply', '한마디 지우기', 'ah-pill', `data-id="${id}"`) : S.remark && !st.busy.has(id) ? btn('reRemark', '한마디 받기', 'ah-pill', `data-id="${id}" data-coll="${coll}"`) : ''}
+            ${it.reply ? btn('delReply', `${icon('fa-comment-slash')} 한마디 지우기`, 'ah-pill', `data-id="${id}"`) : S.remark && !st.busy.has(id) ? btn('reRemark', `${icon('fa-comment')} 한마디 받기`, 'ah-pill', `data-id="${id}" data-coll="${coll}"`) : ''}
             ${btn('toggleRemove', it.removed_at ? `${icon('fa-rotate-left')} 다시 들이기` : `${icon('fa-box-archive')} 치우기`, 'ah-pill', `data-id="${id}"`)}
-            ${btn('delItem', `${icon('fa-trash')} 완전히 지우기`, 'ah-pill', `data-id="${id}"`)}
-        </div>`;
+        </div>
+        <div class="ah-opt ah-warn" role="button" tabindex="0" data-act="delItem" data-id="${id}">완전히 지우기</div>`;
 }
 function mealFormHtml() {
     return `<h3>밥</h3>
         <label>무슨 밥<textarea class="ah-in" name="text" rows="2"></textarea></label>
-        <div class="ah-row">${btn('formPhoto', `${icon('fa-image')} 사진 붙이기`, 'ah-pill')}<span class="ah-dim" data-photo-state>사진 없음</span></div>
+        <div class="ah-row">${btn('formPhoto', `${icon('fa-upload')} 사진 올리기`, 'ah-pill')}<span class="ah-dim" data-photo-state>사진 없음</span></div>
         <span class="ah-lbl">어떻게</span>${chipsHtml('together', [['0', '혼자'], ['1', '같이 먹었다']], '0')}
         ${btn('saveMeal', '남기기', 'ah-yes ah-wide')}`;
 }
@@ -1661,7 +1711,7 @@ function genFormHtml(h, kind, id) {
         
         <details class="ah-past"><summary data-act="dry" data-kind="${kind}" data-id="${id || ''}">프롬프트 보기 · 고치기</summary><textarea class="ah-in" name="prompt" rows="6" placeholder="열면 지금 내용으로 프롬프트를 만들어 보여 줘요. 여기 적힌 글은 그대로 보냅니다."></textarea></details>
         <div class="ah-dim">${S.writer && kind !== 'edit' ? '고정 프롬프트(시점·화질) 뒤에, 모델이 캐릭터 시트를 읽고 쓴 묘사를 붙여서 보내요. ' : ''}${esc(provider)} · 누를 때마다 API 요금이 나가요.${refsOk() ? '' : ' 이 API로는 참고 사진을 보내지 않고 글로만 그려요.'}${hasKey ? '' : ' <b>API 키가 아직 없어요 (아래 설정 탭).</b>'}</div>
-        ${btn('runGen', `${icon('fa-wand-magic-sparkles')} 뽑기`, 'ah-yes ah-wide', `data-kind="${kind}" data-id="${id || ''}"`)}`;
+        ${btn('runGen', '뽑기', 'ah-yes ah-wide', `data-kind="${kind}" data-id="${id || ''}"`)}`;
 }
 function regenOptions(e) {
     const g = e.gen || { kind: ['outfit', 'room', 'item'].includes(e.kind) ? e.kind : 'free', item_ids: e.item_ids || [], note: e.caption || '' };
@@ -1675,7 +1725,7 @@ function regenFormHtml(h, e) {
     let n = 0;
     try { n = buildJob(h, regenOptions(e)).refs.length; } catch { /* 옷이 지워진 경우 등 */ }
     return `<h3>다시 뽑기</h3><div class="ah-dim">같은 재료로 새로 써서 뽑아요. 지난번과 다른 ${isPeople(e) ? '순간·시선·구도' : e.kind === 'room' ? '빛·시간·자리' : '모습'}로 나오게 해요. 이전 그림은 참고로 보내지 않아요.</div>
-        ${btn('runRegen', `${icon('fa-rotate')} 새로 써서 다시 뽑기`, 'ah-yes ah-wide', `data-id="${e.id}" data-fresh="1"`)}
+        ${btn('runRegen', '새로 써서 다시 뽑기', 'ah-yes ah-wide', `data-id="${e.id}" data-fresh="1"`)}
         <details class="ah-past"><summary>지난번 프롬프트 그대로(또는 고쳐서) 뽑기</summary>
             <div class="ah-dim">같은 글을 그대로 보내면 비슷한 그림이 나와요. 고칠 곳만 고쳐서 보낼 때 쓰세요.</div>
             <textarea class="ah-in" name="prompt" rows="10">${esc(e.prompt)}</textarea>
@@ -1685,7 +1735,7 @@ function regenFormHtml(h, e) {
 function shotSheetHtml(h, id) {
     const e = h.album.find(x => x.id === id);
     if (!e) return null;
-    if (e.status === 'pending') return `<h3>뽑는 중</h3><div class="ah-dim">보통 30초에서 2분쯤 걸려요. 닫아도 계속 뽑습니다.</div>${btn('delShot', '취소하고 지우기', 'ah-pill', `data-id="${id}"`)}`;
+    if (e.status === 'pending') return `<h3>뽑는 중</h3><div class="ah-dim">보통 30초에서 2분쯤 걸려요. 닫아도 계속 뽑아요. 다만 새로고침하거나 이 탭을 닫으면 끊기니, 끝날 때까지 실리태번을 열어 두세요.</div>${btn('delShot', '취소하고 지우기', 'ah-pill', `data-id="${id}"`)}`;
     if (e.status === 'failed') return `<h3>뽑지 못했어요</h3><div class="ah-big">${esc(e.error)}</div><details class="ah-past"><summary>보낸 프롬프트</summary><div class="ah-dim">${esc(e.prompt)}</div></details>${btn('delShot', `${icon('fa-trash')} 지우기`, 'ah-pill', `data-id="${id}"`)}`;
     return `<img class="ah-full" src="${src(e.file)}" alt="">
         <span class="ah-lbl">누구 사진</span>${`<div class="ah-chips">${['char', 'user', 'both'].map(k => btn('shotWho', esc(whoName(k)), `ah-chip ${whoOf(e) === k ? 'ah-sel' : ''}`, `data-id="${id}" data-val="${k}"`)).join('')}</div>`}
@@ -1699,9 +1749,9 @@ function shotSheetHtml(h, id) {
             <a class="ah-btn ah-pill" data-act="saveShot" data-id="${id}" href="${src(e.file)}" download="${esc(dlName(e))}">${icon('fa-download')} 저장하기</a>
             ${e.source === 'generated' ? btn('regen', `${icon('fa-rotate')} 다시 뽑기`, 'ah-pill', `data-id="${id}"`) : ''}
             ${btn('gen', `${icon('fa-wand-magic-sparkles')} 고쳐 뽑기`, 'ah-pill', `data-kind="edit" data-id="${id}"`)}
-            ${btn('delShot', `${icon('fa-trash')} 지우기`, 'ah-pill', `data-id="${id}"`)}
         </div>
-        ${e.prompt ? `<details class="ah-past"><summary>보낸 프롬프트</summary><div class="ah-dim">${esc(e.prompt)}</div></details>` : ''}`;
+        ${e.prompt ? `<details class="ah-past"><summary>보낸 프롬프트</summary><div class="ah-dim">${esc(e.prompt)}</div></details>` : ''}
+        <div class="ah-opt ah-warn" role="button" tabindex="0" data-act="delShot" data-id="${id}">이 사진 지우기</div>`;
 }
 function filesOf(houses) { return houses.filter(Boolean).flatMap(h => [...(h.album || []).map(e => e.file), ...(h.meals || []).flatMap(m => [m.photo, m.ref]), ...Object.keys(COLLS).flatMap(c => (h[c] || []).map(x => x.image))]).filter(Boolean); }
 function isIOS() { return /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1); }
@@ -1759,7 +1809,7 @@ async function act(name, el, fromSheet = false) {
             if (!text && !formPhoto) return toast('warning', '무엇을 했는지 적거나 사진을 붙여 주세요');
             const mwho = st.mealWho || st.who;
             const m = { id: newId(), created_at: Date.now(), sd: today(), stm: storyNow().time, text, type: st.mealType, photo: null, ref: null, shot: null, who: mwho, together: mwho === 'both', reply: null, reply_at: null };
-            try { if (formPhoto) { const p2 = await uploadB64(formPhoto, 'jpg', m.id); if (st.photoKeep) m.photo = p2; else m.ref = p2; } } catch (e) { toast('error', e.message); }
+            try { if (formPhoto) { const p2 = await uploadB64(formPhoto, 'jpg', m.id); if (st.photoKeep) m.photo = p2; else m.ref = p2; } } catch (e) { toast('error', e.message + ' 적은 글과 사진은 그대로 있어요. 다시 눌러 주세요.'); return; }
             formPhoto = null; st.photoKeep = true; st.mealType = 'etc'; if (ta) ta.value = '';
             h.meals.push(m); save(); render(); askRemark('meals', m.id); return;
         }
@@ -1790,13 +1840,13 @@ async function act(name, el, fromSheet = false) {
             const pic = h.album.find(x => x.id === m.shot && x.file);
             openSheet(`<h3>${esc(m.text || '사진으로 남긴 기록')}</h3>
                 ${pic ? `<img class="ah-full" src="${src(pic.file)}" alt="" role="button" data-act="shot" data-id="${pic.id}">` : ''}${m.photo ? `<img class="ah-full" src="${src(m.photo)}" alt="">` : ''}
-                ${m.ref ? `<div class="ah-crow"><span class="ah-thumb"><img src="${src(m.ref)}" alt=""></span><span class="ah-dim">그림 뽑을 때 참고로만 쓰는 사진</span></div>` : ''}
+                ${m.ref ? `<div class="ah-crow"><span class="ah-thumb"><img src="${src(m.ref)}" alt=""></span><span class="ah-dim">사진 만들 때 참고로만 쓰는 사진</span></div>` : ''}
                 ${replyHtml(m, charWho().name)}
                 <span class="ah-lbl">누가</span><div class="ah-chips">${['char', 'user', 'both'].map(k => btn('setMealWho', esc(whoName(k)), `ah-chip ${whoMeal(m) === k ? 'ah-sel' : ''}`, `data-id="${m.id}" data-val="${k}"`)).join('')}</div>
                 <span class="ah-lbl">무엇을</span><div class="ah-chips">${Object.entries(TYPES).map(([k, v]) => btn('setMealType', v[0], `ah-chip ${typeOf(m) === k ? 'ah-sel' : ''}`, `data-id="${m.id}" data-val="${k}"`)).join('')}</div>
-                ${btn('genEntry', `${icon('fa-wand-magic-sparkles')} 이 내용으로 사진 만들기`, 'ah-yes ah-wide', `data-id="${m.id}"`)}
-                ${typeOf(m) === 'shop' ? btn('shopAdd', `${icon('fa-bag-shopping')} 산 것을 집에 넣기`, 'ah-no ah-wide', `data-id="${m.id}"`) : ''}
-                <div class="ah-opt ah-warn" role="button" tabindex="0" data-act="delMeal" data-id="${m.id}">잘못 남겼어요 · 지우기</div>`, ['meal', m.id]);
+                ${btn('genEntry', '이 내용으로 사진 만들기', 'ah-yes ah-wide', `data-id="${m.id}"`)}
+                ${typeOf(m) === 'shop' ? btn('shopAdd', '산 것을 집에 넣기', 'ah-no ah-wide', `data-id="${m.id}"`) : ''}
+                <div class="ah-opt ah-warn" role="button" tabindex="0" data-act="delMeal" data-id="${m.id}">이 기록 지우기</div>`, ['meal', m.id]);
             return;
         }
         case 'setMealType': { const m = h.meals.find(x => x.id === d.id); if (m) { m.type = d.val; save(); closeSheet(); } break; }
@@ -1841,6 +1891,7 @@ async function act(name, el, fromSheet = false) {
         case 'saves': st.sub = 'saves'; toTop(); break;
         case 'setBack': st.sub = null; toTop(); break;
         case 'saveNew': {
+            if (jobsBusy()) return;
             const e = saveStory();
             if (!e) return toast('info', '저장할 게 아직 없어요.');
             save(); st.force = true; render(); st.force = false;
@@ -1849,6 +1900,7 @@ async function act(name, el, fromSheet = false) {
         case 'saveOpen': { const a = S.archive.find(x => x.id === d.id); if (a) openSheet(saveSheetHtml(a)); return; }
         case 'saveOver': {
             const a = S.archive.find(x => x.id === d.id); if (!a) return;
+            if (jobsBusy()) return;
             if (!await confirmAsk(`${pad(a.no || 0)}번 「${esc(a.name)}」을(를) 지금 상태로 덮어쓸까요? 저장돼 있던 내용은 사라져요.`, '덮어쓰기')) return;
             const c = charWho(), u = userWho();
             const old = [a.char, a.user];
@@ -1858,6 +1910,7 @@ async function act(name, el, fromSheet = false) {
         }
         case 'storyNew': {
             if (!storyHasStuff()) return toast('info', '지금 이야기가 이미 비어 있어요.');
+            if (jobsBusy()) return;
             if (!await confirmAsk('지금 이야기를 새 칸에 저장하고, 두 집과 일기·앨범을 비워서 처음부터 시작할까요?', '새로 시작')) return;
             saveStory(`${charWho().name} × ${userWho().name} · 새로 시작하기 전`);
             S.houses[charWho().hkey] = newHouse(); S.houses[userWho().hkey] = newHouse();
@@ -1865,6 +1918,7 @@ async function act(name, el, fromSheet = false) {
         }
         case 'saveLoad': {
             const a = S.archive.find(x => x.id === d.id); if (!a) return;
+            if (jobsBusy()) return;
             if (!await confirmAsk(`${pad(a.no || 0)}번 「${esc(a.name)}」을(를) 불러올까요? 지금 이야기는 새 칸에 자동으로 저장한 뒤 바꿔요.`, '불러오기')) return;
             if (storyHasStuff()) saveStory(`자동 저장 · 불러오기 전`);
             const c = charWho(), u = userWho();
@@ -1918,7 +1972,7 @@ async function act(name, el, fromSheet = false) {
         case 'editItem': { const f = findItem(h, d.id); if (f) openSheet(itemFormHtml(f.coll, f.it)); return; }
         case 'formPhoto': {
             const b64 = await pickPhoto();
-            if (b64) { formPhoto = b64; const s = sheet?.el.querySelector('[data-photo-state]'); if (s) s.textContent = '사진 1장 붙임'; }
+            if (b64) { formPhoto = b64; const s = sheet?.el.querySelector('[data-photo-state]'); if (s) s.textContent = '사진 1장 올림'; }
             return;
         }
         case 'saveItem': {
@@ -1926,7 +1980,7 @@ async function act(name, el, fromSheet = false) {
             if (!nm) return toast('warning', '이름을 적어 주세요');
             const it = { id: newId(), created_at: Date.now(), sd: today(), stm: storyNow().time, name: clip(nm, 80), category: chipVals('category')[0] || '기타', note: clip(val('note'), 500), image: null, removed_at: null, reply: null, reply_at: null };
             if (d.coll === 'room') it.spot = clip(val('spot'), 60);
-            try { if (formPhoto) it.image = await uploadB64(formPhoto, 'jpg', it.id); } catch (e) { toast('error', e.message); }
+            try { if (formPhoto) it.image = await uploadB64(formPhoto, 'jpg', it.id); } catch (e) { toast('error', e.message + ' 적은 내용은 그대로 있어요. 다시 눌러 주세요.'); return; }
             formPhoto = null;
             h[d.coll].push(it); save(); closeSheet();
             st.tab = 'home'; st.page = d.coll; render();
@@ -1961,7 +2015,7 @@ async function act(name, el, fromSheet = false) {
             const text = clip(val('text'), 500);
             if (!text && !formPhoto) return toast('warning', '무슨 밥인지 적거나 사진을 붙여 주세요');
             const m = { id: newId(), created_at: Date.now(), sd: today(), stm: storyNow().time, text, photo: null, together: chipVals('together')[0] === '1', reply: null, reply_at: null };
-            try { if (formPhoto) m.photo = await uploadB64(formPhoto, 'jpg', m.id); } catch (e) { toast('error', e.message); }
+            try { if (formPhoto) m.photo = await uploadB64(formPhoto, 'jpg', m.id); } catch (e) { toast('error', e.message + ' 적은 내용은 그대로 있어요. 다시 눌러 주세요.'); return; }
             formPhoto = null;
             h.meals.push(m); save(); closeSheet();
             st.tab = 'diary'; st.page = null; st.date = today(); render();
@@ -2004,6 +2058,14 @@ async function act(name, el, fromSheet = false) {
             delete ta.dataset.busy;
             return;
         }
+        case 'retryGen': {
+            const f = st.lastFail; if (!f) return closeSheet();
+            const back = st.who; st.who = f.who;
+            const ok = startGenerate(f.o);
+            st.who = back;
+            if (ok) { st.lastFail = null; closeSheet(); render(); }
+            return;
+        }
         case 'runGen': if (startGenerate(genOptions(d.kind, d.id, false))) { closeSheet(); if (d.kind !== 'item') { st.tab = d.kind === 'room' ? 'home' : 'album'; st.page = null; st.filter = 'all'; st.albumWho = 'all'; } render(); } return;
         case 'upload': {
             const b64 = await pickPhoto(); if (!b64) return;
@@ -2029,6 +2091,7 @@ async function act(name, el, fromSheet = false) {
         case 'delShot': {
             const e = h.album.find(x => x.id === d.id); if (!e) return;
             if (e.status === 'done' && !await confirmAsk('이 사진을 앨범에서 지울까요?')) return;
+            st.ctl.get(e.id)?.abort('cancel');
             h.album = h.album.filter(x => x !== e);
             for (const coll of Object.keys(COLLS)) for (const it of h[coll]) if (it.image === e.file) it.image = null;
             dropFile(h, e.file); save(); closeSheet(); break;
@@ -2060,11 +2123,15 @@ function genOptions(kind, id, dry) {
     if (kind === 'free') { o.size = chipVals('size')[0]; o.cast = chipVals('cast')[0] || 'none'; o.place = chipVals('place')[0] || ''; o.item_ids = chipVals('items'); o.frame = chipVals('frame')[0] || ''; if (sheet?.el.querySelector('[data-group="cast"]')) o.wear = { char: chipVals('wear_char'), user: chipVals('wear_user') }; if (st.genPreset) { o.extra = st.genPreset.extra || undefined; o.entry_id = st.genPreset.id; } }
     return o;
 }
+const LOCKED = new Set(['mealGo', 'saveItem', 'saveItemEdit', 'saveMeal', 'saveMemo', 'saveDate', 'saveOutfit', 'avatarRef', 'faceGen', 'runGen', 'runRegen', 'retryGen', 'saveNew']);
 function wire(el) {
     el.addEventListener('click', e => {
         const t = e.target.closest('[data-act]');
         if (t && el.contains(t) && t.dataset.act === 'saveShot' && isIOS()) e.preventDefault();   // 아이폰은 파일 앱이 아니라 사진 앱으로 보낸다
-        if (t && el.contains(t)) act(t.dataset.act, t, el.classList.contains('ah-sheet')).catch(err => { console.error('[Snap Diary]', err); toast('error', err.message || '문제가 생겼어요'); });
+        if (!t || !el.contains(t)) return;
+        const a = t.dataset.act, lock = LOCKED.has(a);
+        if (lock) { if (st.acting.has(a)) return; st.acting.add(a); t.classList.add('ah-busy'); }   // 처리 중에 또 눌러도 두 번 되지 않게
+        act(a, t, el.classList.contains('ah-sheet')).catch(err => { console.error('[Snap Diary]', err); toast('error', err.message || '문제가 생겼어요'); }).finally(() => { if (lock) { st.acting.delete(a); t.classList.remove('ah-busy'); } });
     });
     el.addEventListener('keydown', e => {
         if (e.key !== 'Enter' && e.key !== ' ') return;
@@ -2104,6 +2171,7 @@ function buildRoot() {
 async function open() {
     const c = ctx();
     if (!await storeReady()) return;
+    if (st.lost) { toast('warning', `뽑던 사진 ${st.lost}장이 끊겼어요(새로고침하거나 탭이 닫혔어요). 요금은 나갔을 수 있어요.`, { timeOut: 12000 }); st.lost = 0; }
     if (!$root) buildRoot();
     if (mainPopup?.dlg?.open) return;
     await readPersona();
@@ -2209,6 +2277,7 @@ jQuery(async () => {
         persist();
     });
     for (const ev of ['pagehide', 'visibilitychange']) window.addEventListener(ev, () => { if (ev === 'pagehide' || document.visibilityState === 'hidden') flushStore(); });   // 화면을 떠날 때 밀린 저장을 바로 보낸다
+    window.addEventListener('beforeunload', e => { if (st.jobs.size) { e.preventDefault(); e.returnValue = ''; } });   // 뽑는 중에 닫으려 하면 한 번 묻는다
     refreshPrompt();
     globalThis.AtHome = { version: VERSION, storyNow, parseStoryTime, composePrompt, finalPrompt, state: st, settings: () => S, store, flushStore, house, open: () => { open(); }, buildJob, stateText, refreshPrompt };
     console.log(`[Snap Diary] v${VERSION} 준비됨`);
