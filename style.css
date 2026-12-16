@@ -370,3 +370,8 @@ body[data-ah-theme="dark"] .ah-root, body[data-ah-theme="dark"] .popup:has(.ah-r
 .ah-root.ah-sheet > .ah-sheetbar .ah-backrow { margin: 0; align-self: center; }
 .ah-root.ah-sheet > .ah-sheetbar .ah-sx { flex: none; width: 40px; height: 40px; display: flex; align-items: center; justify-content: center; cursor: pointer; }
 @media (max-width: 340px) { .ah-root .ah-sub { flex-wrap: wrap; row-gap: 6px; } .ah-root .ah-sub b { flex: 1 0 auto; } }
+/* 설정: 이야기 속 시간, 사람마다 따로 */
+.ah-root .ah-clocknow { margin: 12px 0 2px; }
+.ah-root .ah-clocknow small { font-size: 13px; font-weight: 500; color: var(--ink3); margin-left: 4px; }
+.ah-root .ah-person { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--fill); }
+.ah-root .ah-person > b { display: block; font-size: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

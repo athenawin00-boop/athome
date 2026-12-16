@@ -2,7 +2,7 @@
  * 게임이 아니다: 게이지·레벨·알림·재촉이 없다. 그림은 "뽑기"를 누를 때만 만든다. */
 
 const MODULE = 'at_home';
-const VERSION = '0.14.1';
+const VERSION = '0.15.0';
 const PROMPT_KEY = 'at_home_state';
 const MAX_JOBS = 2;
 const ctx = () => SillyTavern.getContext();
@@ -127,14 +127,80 @@ const st = { mealType: 'etc', photoKeep: true, genPreset: null, drafting: false,
 
 /* ───────── 작은 도구 ───────── */
 function pad(n) { return String(n).padStart(2, '0'); }
-function dayOf(ts) { const d = new Date(ts); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; }
-function today() { return dayOf(Date.now()); }
+function dayOf(ts) { const d = new Date(ts); return `${String(d.getFullYear()).padStart(4, '0')}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; }
+/** 연도가 100 미만이어도(가상의 달력) 그대로 만드는 Date */
+function mkDate(y, m, d) { const x = new Date(2000, 0, 1); x.setFullYear(y, m, d); return x; }
+function hhmm(ts) { return `${pad(new Date(ts).getHours())}:${pad(new Date(ts).getMinutes())}`; }
+
+/* ───────── 이야기 속 시간 ─────────
+   롤플은 보통 가상의 날짜로 흘러간다. 일기·달력·오늘 차림·기념일의 "오늘"은 여기서 정한다.
+   chat: 채팅 글에 적힌 날짜를 읽음(모델을 부르지 않음) / manual: 직접 입력 / real: 실제 날짜 */
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+const MON_RE = '(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)';
+const DATE_RES = [
+    [/(?<!\d)(\d{4})\s*(?:[-./]|년)\s*(\d{1,2})\s*(?:[-./]|월)\s*(\d{1,2})(?!\d)\s*일?/, m => [+m[1], +m[2], +m[3]]],
+    [/(?<!\d)(\d{1,2})월\s*(\d{1,2})일/, m => [null, +m[1], +m[2]]],
+    [new RegExp(`\\b${MON_RE}\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?\\b(?:,?\\s+(\\d{4})\\b)?`, 'i'), m => [m[3] ? +m[3] : null, MONTHS.indexOf(m[1].slice(0, 3).toLowerCase()) + 1, +m[2]]],
+    [new RegExp(`\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:of\\s+)?${MON_RE}\\b\\.?(?:,?\\s+(\\d{4})\\b)?`, 'i'), m => [m[3] ? +m[3] : null, MONTHS.indexOf(m[2].slice(0, 3).toLowerCase()) + 1, +m[1]]],
+];
+function readTime(t) {
+    let m = t.match(/(?<!\d)(\d{1,2}):(\d{2})(?!\d)\s*([AaPp])?\.?[Mm]?/);
+    if (m) { let h = +m[1]; const ap = (m[3] || '').toLowerCase(); if (ap === 'p' && h < 12) h += 12; if (ap === 'a' && h === 12) h = 0; return h < 24 && +m[2] < 60 ? `${pad(h)}:${m[2]}` : ''; }
+    m = t.match(/(오전|오후|새벽|아침|낮|저녁|밤)?\s*(\d{1,2})시(?:\s*(\d{1,2})분)?/);
+    if (m) { let h = +m[2]; if (/오후|저녁|밤/.test(m[1] || '') && h < 12 && !(m[1] === '밤' && h < 5)) h += 12; if (/오전|새벽|아침/.test(m[1] || '') && h === 12) h = 0; return h < 24 && +(m[3] || 0) < 60 ? `${pad(h)}:${pad(+(m[3] || 0))}` : ''; }
+    return '';
+}
+/** 글 한 덩이에서 처음 나오는 날짜(+ 바로 옆의 시각). 연도가 없으면 defYear */
+function parseStoryTime(text, defYear) {
+    const t = String(text || '').replace(/<[^>]+>/g, ' ');
+    let best = null;
+    for (const [re, pick] of DATE_RES) {
+        const m = re.exec(t); if (!m) continue;
+        const [y, mo, d] = pick(m);
+        if (!(mo >= 1 && mo <= 12 && d >= 1 && d <= 31) || (y !== null && y < 1)) continue;
+        if (!best || m.index < best.i) best = { i: m.index, end: m.index + m[0].length, y, mo, d };
+    }
+    if (!best) return null;
+    const time = readTime(t.slice(best.end, best.end + 40)) || readTime(t.slice(Math.max(0, best.i - 30), best.i));
+    return { date: `${String(best.y ?? defYear).padStart(4, '0')}-${pad(best.mo)}-${pad(best.d)}`, time };
+}
+let chatClock = { key: null, val: null };
+function clockOf() { const w = S ? charWho() : null; return (w && S.houses[w.hkey]?.clock) || null; }
+/** 최근 답변부터 거슬러 올라가며 날짜가 적힌 글을 찾는다 */
+function chatTime() {
+    const c = ctx(); const chat = c.chat || [];
+    const key = `${c.getCurrentChatId?.()}:${chat.length}:${chat.at(-1)?.mes?.length || 0}:${chat.at(-1)?.swipe_id || 0}`;
+    if (chatClock.key === key) return chatClock.val;
+    const defYear = Number(String(clockOf()?.date || '').slice(0, 4)) || new Date().getFullYear();
+    let val = null;
+    for (let i = chat.length - 1, n = 0; i >= 0 && n < 300 && !val; i--, n++) {
+        const m = chat[i]; if (!m || m.is_system || !m.mes) continue;
+        const r = parseStoryTime(m.mes, defYear); if (r) val = { ...r, idx: i };
+    }
+    chatClock = { key, val };
+    return val;
+}
+function storyNow() {
+    const c = clockOf() || {}; const mode = ['chat', 'manual', 'real'].includes(c.mode) ? c.mode : 'chat';
+    const real = { date: dayOf(Date.now()), time: hhmm(Date.now()) };
+    if (mode === 'real') return { ...real, mode, src: 'real' };
+    if (mode === 'chat') { let r = null; try { r = chatTime(); } catch { /* 채팅 없음 */ } if (r) return { date: r.date, time: r.time || '', mode, src: 'chat', idx: r.idx }; }
+    if (c.date) return { date: c.date, time: c.time || '', mode, src: 'manual' };
+    return { ...real, mode, src: 'fallback' };
+}
+function today() { return storyNow().date; }
+/** 기록이 남은 날: 이야기 속 날짜를 적어 둔 것은 그 날짜, 예전 기록은 만든 날 */
+function sday(x) { return x.sd || dayOf(x.created_at); }
+function ensureClock() { const h = rawHouse(charWho()); if (!h) return null; if (!h.clock) h.clock = { mode: 'chat', date: '', time: '' }; return h.clock; }
+let lastToday = null;
+/** 이야기 속 오늘이 바뀌었으면 보고 있던 날짜도 따라간다 */
+function syncToday() { const now = today(); const moved = lastToday !== null && lastToday !== now; if (moved && st.date === lastToday) st.date = now; lastToday = now; return moved; }
 function newId() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
 function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 function src(p) { return p ? encodeURI(p.startsWith('/') ? p : '/' + p) : ''; }
 function clip(s, n) { s = String(s ?? '').trim(); return s.length > n ? s.slice(0, n) : s; }
-function dateLabel(d) { const [y, m, dd] = d.split('-').map(Number); return `${m}월 ${dd}일 ${WEEK[new Date(y, m - 1, dd).getDay()]}요일`; }
-function shiftDate(d, n) { const [y, m, dd] = d.split('-').map(Number); return dayOf(new Date(y, m - 1, dd + n).getTime()); }
+function dateLabel(d) { const [y, m, dd] = d.split('-').map(Number); return `${m}월 ${dd}일 ${WEEK[mkDate(y, m - 1, dd).getDay()]}요일`; }
+function shiftDate(d, n) { const [y, m, dd] = d.split('-').map(Number); return dayOf(mkDate(y, m - 1, dd + n).getTime()); }
 function toast(kind, msg) { try { toastr[kind](msg, 'Snap Diary'); } catch { /* 알림 없음 */ } }
 function save() { ctx().saveSettingsDebounced(); refreshPrompt(); }
 function btn(act, label, cls = '', attr = '') {
@@ -257,7 +323,7 @@ function saveStory(title, memo = '') {
 function saveCount(a) {
     const c = a.char || {}, u = a.user || {};
     const n = k => (c[k]?.length || 0) + (u[k]?.length || 0);
-    return `방 ${n('room')} · 옷 ${n('wardrobe')} · 물건 ${n('books')} · 사진 ${(c.album || []).filter(e => e.file).length} · 일기 ${new Set([...(c.days || []).map(x => x.date), ...(c.meals || []).map(m => dayOf(m.created_at))]).size}일`;
+    return `방 ${n('room')} · 옷 ${n('wardrobe')} · 물건 ${n('books')} · 사진 ${(c.album || []).filter(e => e.file).length} · 일기 ${new Set([...(c.days || []).map(x => x.date), ...(c.meals || []).map(m => sday(m))]).size}일`;
 }
 function saveStamp(ts) { const d = new Date(ts); return `${String(d.getFullYear()).slice(2)}.${pad(d.getMonth() + 1)}.${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`; }
 function savesHtml() {
@@ -318,7 +384,7 @@ function tagLine(h, e) {
 }
 function albumText(h, n = 5) {
     const list = h.album.filter(e => e.status === 'done' && e.file).sort((a, b) => b.created_at - a.created_at).slice(0, n);
-    return list.length ? 'Pictures kept in the album (newest first):\n' + list.map(e => `- ${dayOf(e.created_at)} ${tagLine(h, e)}`).join('\n') : '';
+    return list.length ? 'Pictures kept in the album (newest first):\n' + list.map(e => `- ${sday(e)} ${tagLine(h, e)}`).join('\n') : '';
 }
 function lastReply(h) {
     const all = [];
@@ -530,7 +596,7 @@ async function seedHouse() {
             '</request>',
         ].join('\n'));
         const data = parseJson(await callModel(c.substituteParams(sys), prompt, 700, 'work'));
-        const mk = (x, coll) => ({ id: newId(), created_at: Date.now(), name: clip(x.name, 80), category: COLLS[coll].cats.includes(x.category) ? x.category : '기타', note: clip(x.note, 300), image: null, removed_at: null, reply: null, reply_at: null, seed: true, ...(coll === 'room' ? { spot: clip(x.spot, 60) } : {}) });
+        const mk = (x, coll) => ({ id: newId(), created_at: Date.now(), sd: today(), stm: storyNow().time, name: clip(x.name, 80), category: COLLS[coll].cats.includes(x.category) ? x.category : '기타', note: clip(x.note, 300), image: null, removed_at: null, reply: null, reply_at: null, seed: true, ...(coll === 'room' ? { spot: clip(x.spot, 60) } : {}) });
         const room = (Array.isArray(data.room) ? data.room : []).filter(x => x?.name).slice(0, 3).map(x => mk(x, 'room'));
         const things = (Array.isArray(data.things) ? data.things : []).filter(x => x?.name).slice(0, 3).map(x => mk(x, 'books'));
         if (!room.length && !things.length) throw new Error('목록이 비어 있어요');
@@ -558,7 +624,7 @@ function stateText(h, withMeals = true) {
     if (withMeals && albumText(h, 3)) out.push(albumText(h, 3));
     if (withMeals) {
         const meals = h.meals.filter(m => Date.now() - m.created_at < 3 * 864e5).slice(-3);
-        if (meals.length) out.push('Recent entries in the shared diary: ' + meals.map(m => `${dayOf(m.created_at)} ${{ both: '{{char}} and {{user}} together', user: '{{user}}', char: '{{char}}' }[whoMeal(m)]} (${TYPES[typeOf(m)][1]}): ${m.text || 'a photo'}`).join('; '));
+        if (meals.length) out.push('Recent entries in the shared diary: ' + meals.map(m => `${sday(m)} ${{ both: '{{char}} and {{user}} together', user: '{{user}}', char: '{{char}}' }[whoMeal(m)]} (${TYPES[typeOf(m)][1]}): ${m.text || 'a photo'}`).join('; '));
         const marks = datesOn(h, today());
         if (marks.length) out.push('Today is: ' + marks.map(m => m.label).join(', '));
     }
@@ -847,7 +913,7 @@ function startGenerate(o) {
     if (st.jobs.size >= MAX_JOBS) { toast('info', `한 번에 ${MAX_JOBS}장까지만 뽑아요. 조금 기다려 주세요.`); return false; }
     let job;
     try { job = buildJob(h, o); } catch (e) { toast('warning', e.message); return false; }
-    const entry = { id: newId(), created_at: Date.now(), file: null, kind: job.kind, source: 'generated', who: job.who || st.who, gen: { kind: o.kind, item_ids: o.item_ids || [], cast: o.cast, place: o.place, size: o.size, note: o.note || '', base_id: o.base_id, extra: o.extra, entry_id: o.entry_id, wear: o.wear, frame: o.frame }, prompt: job.prompt || '', caption: job.caption, item_ids: job.item_ids, status: 'pending', error: null, reference: false, favorite: false };
+    const entry = { id: newId(), created_at: Date.now(), sd: today(), stm: storyNow().time, file: null, kind: job.kind, source: 'generated', who: job.who || st.who, gen: { kind: o.kind, item_ids: o.item_ids || [], cast: o.cast, place: o.place, size: o.size, note: o.note || '', base_id: o.base_id, extra: o.extra, entry_id: o.entry_id, wear: o.wear, frame: o.frame }, prompt: job.prompt || '', caption: job.caption, item_ids: job.item_ids, status: 'pending', error: null, reference: false, favorite: false };
     h.album.push(entry);
     st.jobs.add(entry.id);
     save(); render();
@@ -892,7 +958,7 @@ function datesOn(h, date) {
 }
 function dayEvents(h, date) {
     const ev = [];
-    for (const m of h.meals) if (dayOf(m.created_at) === date) {
+    for (const m of h.meals) if (sday(m) === date) {
         const w = whoMeal(m);
         ev.push({ type: 'meal', meal: m, t: m.created_at, k: `${w === 'both' ? '같이' : whoName(w)} · ${TYPES[typeOf(m)][0]}`, ko: m.text || '사진으로 남긴 기록', en: `${{ both: '{{char}} and {{user}} together', user: '{{user}}', char: '{{char}}' }[w]} (${TYPES[typeOf(m)][1]}): ${m.text || 'a photo'}` });
     }
@@ -902,20 +968,20 @@ function dayEvents(h, date) {
         const whose = key === 'user' ? `${whoName('user')}의 ` : '';
         const tok = key === 'user' ? '{{user}}\'s own' : '{{char}}\'s';
         for (const [coll, def] of Object.entries(COLLS)) for (const it of hh[coll]) {
-            if (!it.seed && dayOf(it.created_at) === date) ev.push({ type: 'in', id: it.id, img: it.image, sub: it.note, reply: it, t: it.created_at, k: whose + def.title, ko: `${it.name} 들임`, en: `added to ${tok} ${def.en.toLowerCase()}: ${it.name}` });
-            if (it.removed_at && dayOf(it.removed_at) === date) ev.push({ type: 'out', id: it.id, t: it.removed_at, k: whose + def.title, ko: `${it.name} 치움`, en: `removed from ${tok} ${def.en.toLowerCase()}: ${it.name}` });
+            if (!it.seed && sday(it) === date) ev.push({ type: 'in', id: it.id, img: it.image, sub: it.note, reply: it, t: it.created_at, k: whose + def.title, ko: `${it.name} 들임`, en: `added to ${tok} ${def.en.toLowerCase()}: ${it.name}` });
+            if (it.removed_at && (it.removed_sd || dayOf(it.removed_at)) === date) ev.push({ type: 'out', id: it.id, t: it.removed_at, k: whose + def.title, ko: `${it.name} 치움`, en: `removed from ${tok} ${def.en.toLowerCase()}: ${it.name}` });
         }
         const o = todayOutfit(hh, date);
         const names = o ? o.item_ids.map(id => hh.wardrobe.find(x => x.id === id)?.name).filter(Boolean) : [];
         if (names.length) ev.push({ type: 'outfit', t: o.created_at, k: '차림', ko: names.join(', '), en: `${key === 'user' ? '{{user}}' : '{{char}}'} wore: ${names.join(', ')}` });
     }
-    for (const e of h.album) if (e.status === 'done' && dayOf(e.created_at) === date) ev.push({ type: 'pic', shot: e.id, img: e.file, t: e.created_at, k: `앨범 · ${whoName(whoOf(e))}`, ko: e.caption || KINDS[e.kind], en: `a picture was added to the album: ${e.caption || e.kind}` });
+    for (const e of h.album) if (e.status === 'done' && sday(e) === date) ev.push({ type: 'pic', shot: e.id, img: e.file, t: e.created_at, k: `앨범 · ${whoName(whoOf(e))}`, ko: e.caption || KINDS[e.kind], en: `a picture was added to the album: ${e.caption || e.kind}` });
     for (const d of datesOn(h, date)) ev.push({ type: 'date', t: 0, k: '기념일', ko: d.label, en: `the day is: ${d.label}` });
     return ev.sort((a, b) => a.t - b.t);
 }
 function hasRecord(h, date) {
-    return h.meals.some(m => dayOf(m.created_at) === date) || h.days.some(d => d.date === date && (d.note || d.char))
-        || ['char', 'user'].some(key => { const hh = peekHouse(key); return hh && (Object.keys(COLLS).some(c => hh[c].some(it => !it.seed && dayOf(it.created_at) === date)) || hh.outfits.some(o => o.date === date)); });
+    return h.meals.some(m => sday(m) === date) || h.days.some(d => d.date === date && (d.note || d.char))
+        || ['char', 'user'].some(key => { const hh = peekHouse(key); return hh && (Object.keys(COLLS).some(c => hh[c].some(it => !it.seed && sday(it) === date)) || hh.outfits.some(o => o.date === date)); });
 }
 
 /* ───────── 화면: 조각 ───────── */
@@ -948,7 +1014,7 @@ function homeHtml(h, ch) {
     const lr = lastReply(h);
     const fit = todayOutfit(h), fitNames = fit ? namesOf(h, fit.item_ids) : [];
     const table = h.meals.filter(m => [ch.key, 'both'].includes(whoMeal(m))).sort((a, b) => b.created_at - a.created_at);   // 이 집 주인이 한 일
-    const meals = table.filter(m => dayOf(m.created_at) === today());
+    const meals = table.filter(m => sday(m) === today());
     const note = h.days.find(d => d.date === today())?.note;
     // 기준 사진(얼굴) 칸: 항상 보이고, 누르면 기준 사진 창
     const face = k => { const f = faces(null, k)[0]; return `<span role="button" tabindex="0" class="ah-face ${f ? '' : 'ah-noface'}" data-act="refSheet" title="${esc(whoName(k))}의 기준 사진${f ? '' : ' 넣기'}">${f ? `<img src="${src(f)}" alt="">` : icon('fa-user-plus')}</span>`; };
@@ -962,7 +1028,7 @@ function homeHtml(h, ch) {
         ${roomPic ? `<img loading="lazy" decoding="async" src="${src(roomPic.file)}" alt="방 그림" role="button" data-act="shot" data-id="${roomPic.id}"><div class="ah-shade"></div>` : ''}
         <div class="ah-who ah-onhero2">${whoB('char', curChar().name)}${whoB('user', whoName('user'))}</div>
         <div class="ah-tr">${btn('pic', icon('fa-sliders'), 'ah-round', 'title="방 구도 설정"')}</div>
-        <div class="ah-ht"><h1>${esc(ch.name)}의 집</h1><small>${roomPic ? shortDate(roomPic.created_at) + '에 뽑은 방' : '아직 방 그림이 없어요'}</small></div>
+        <div class="ah-ht"><h1>${esc(ch.name)}의 집</h1><small>${roomPic ? shortDate(roomPic) + '에 뽑은 방' : '아직 방 그림이 없어요'}</small></div>
         ${roomPic ? btn('regen', `${icon('fa-rotate')} 다시 뽑기`, 'ah-pill ah-heroact', `data-id="${roomPic.id}"`) : btn('gen', '방 그림 뽑기', 'ah-pill ah-heroact', 'data-kind="room"')}
         ${roomBusy ? '<span class="ah-wait">뽑는 중…</span>' : ''}
     </div>
@@ -987,7 +1053,7 @@ function pageHtml(h, ch) {
         const kind = coll === 'wardrobe' ? 'outfit' : 'room';
         const done = kind === 'outfit' ? latestPeople(h, ch.key) : latest(h, kind), busy = h.album.some(e => e.status === 'pending' && (kind === 'outfit' ? isPeople(e) : e.kind === kind));
         body += `<div class="ah-slim">${done ? `<img loading="lazy" decoding="async" src="${src(done.file)}" alt="" role="button" data-act="shot" data-id="${done.id}">` : ''}
-            <span>${busy ? '그림을 뽑는 중…' : done ? `${shortDate(done.created_at)}에 뽑은 ${kind === 'outfit' ? '사진' : '방 그림'}` : kind === 'outfit' ? '아직 뽑은 사진이 없어요.' : '아직 방 그림이 없어요.'}</span>
+            <span>${busy ? '그림을 뽑는 중…' : done ? `${shortDate(done)}에 뽑은 ${kind === 'outfit' ? '사진' : '방 그림'}` : kind === 'outfit' ? '아직 뽑은 사진이 없어요.' : '아직 방 그림이 없어요.'}</span>
             ${kind === 'room' && done ? btn('regen', `${icon('fa-rotate')} 다시 뽑기`, 'ah-pill ah-soft', `data-id="${done.id}"`) : (kind === 'outfit' ? btn('gen', '사진 만들기', 'ah-pill ah-soft', 'data-kind="free" data-frame="full"') : btn('gen', '방 그림 뽑기', 'ah-pill ah-soft', 'data-kind="room"'))}</div>`;
     }
     if (coll === 'wardrobe') {
@@ -1008,28 +1074,29 @@ function pageHtml(h, ch) {
 }
 function dayCell(h, ds) {
     const [y, m, d] = ds.split('-').map(Number);
-    const has = hasRecord(h, ds) || h.album.some(e => e.status === 'done' && dayOf(e.created_at) === ds);
+    const has = hasRecord(h, ds) || h.album.some(e => e.status === 'done' && sday(e) === ds);
     return `<div role="button" tabindex="0" class="ah-d ${has ? 'ah-has' : ''} ${ds === today() ? 'ah-now' : ''} ${ds === st.date ? 'ah-sel' : ''}" data-act="date" data-date="${ds}" title="${m}월 ${d}일">
-        <span class="ah-w7">${WEEK[new Date(y, m - 1, d).getDay()]}</span><span class="ah-n">${d}</span>${datesOn(h, ds).length ? '<span class="ah-mark"></span>' : ''}<span class="ah-dots">${has ? '<i></i>' : ''}</span></div>`;
+        <span class="ah-w7">${WEEK[mkDate(y, m - 1, d).getDay()]}</span><span class="ah-n">${d}</span>${datesOn(h, ds).length ? '<span class="ah-mark"></span>' : ''}<span class="ah-dots">${has ? '<i></i>' : ''}</span></div>`;
 }
 function diaryHtml(h, ch) {
     const d = st.date, isToday = d === today(), week = !st.cal;
     const [y, m, dd] = d.split('-').map(Number);
-    const wd = new Date(y, m - 1, dd).getDay();
+    const wd = mkDate(y, m - 1, dd).getDay();
     const rec = h.days.find(x => x.date === d) || { note: '', char: '' };
     const cname = charWho().name;
     const fit = key => { const hh = peekHouse(key); const o = hh ? todayOutfit(hh, d) : null; const names = o ? o.item_ids.map(id => hh.wardrobe.find(x => x.id === id)?.name).filter(Boolean) : []; return { o, names }; };
     const fits = { char: fit('char'), user: fit('user') };
     const mw = st.mealWho || st.who;
     const evs = dayEvents(h, d).filter(e => e.type !== 'outfit' && e.type !== 'date').sort((a, b) => isToday ? b.t - a.t : a.t - b.t);
-    const time = t => `${pad(new Date(t).getHours())}:${pad(new Date(t).getMinutes())}`;
+    const realClock = storyNow().mode === 'real';
+    const time = (t, x) => x && x.stm !== undefined ? x.stm : realClock ? hhmm(t) : '';   // 이야기 속 시각을 적어 둔 기록은 그 시각, 가상 날짜를 쓸 때 예전 기록은 비움
     let cal;
     if (week) {
         let cells = '';
         for (let i = 0; i < 7; i++) cells += dayCell(h, shiftDate(d, i - wd));
         cal = `<div class="ah-weekrow">${btn('day', '‹', 'ah-nav7', 'data-n="-7" title="이전 주"')}<div class="ah-cal ah-week">${cells}</div>${btn('day', '›', 'ah-nav7', 'data-n="7" title="다음 주"')}</div>`;
     } else {
-        const first = new Date(y, m - 1, 1).getDay(), last = new Date(y, m, 0).getDate();
+        const first = mkDate(y, m - 1, 1).getDay(), last = mkDate(y, m, 0).getDate();
         let cells = WEEK.map(w => `<div class="ah-wd">${w}</div>`).join('') + '<div class="ah-d ah-off"></div>'.repeat(first);
         for (let i = 1; i <= last; i++) cells += dayCell(h, `${y}-${pad(m)}-${pad(i)}`);
         cal = `<div class="ah-cal ah-month">${cells}</div>`;
@@ -1044,11 +1111,11 @@ function diaryHtml(h, ch) {
         if (e.type === 'meal' && (e.meal.photo || shotOf)) {
             const mm = e.meal;
             shots += `<div role="button" tabindex="0" class="ah-mealshot" data-act="meal" data-id="${mm.id}"><img loading="lazy" decoding="async" src="${src(shotOf ? shotOf.file : mm.photo)}" alt="">${mm.text ? `<div class="ah-cap">${esc(mm.text)}</div>` : ''}
-                <div class="ah-meta"><span>${time(mm.created_at)}</span><span class="ah-stamp">${esc(e.k)}</span>${shotOf ? '<span class="ah-stamp">뽑은 그림</span>' : ''}</div>${replyHtml(mm, cname)}</div>`;
+                <div class="ah-meta"><span>${time(mm.created_at, mm)}</span><span class="ah-stamp">${esc(e.k)}</span>${shotOf ? '<span class="ah-stamp">뽑은 그림</span>' : ''}</div>${replyHtml(mm, cname)}</div>`;
             continue;
         }
         const attr = e.type === 'meal' ? `data-act="meal" data-id="${e.meal.id}"` : e.type === 'pic' ? `data-act="shot" data-id="${e.shot}"` : `data-act="item" data-id="${e.id}"`;
-        list += `<div role="button" tabindex="0" class="ah-ev" ${attr}><time>${time(e.t)}</time><div class="ah-b"><div class="ah-k">${e.k}</div><div class="ah-t">${esc(e.ko)}</div>${e.sub ? `<div class="ah-s">${esc(e.sub)}</div>` : ''}${e.type === 'meal' ? replyHtml(e.meal, cname) : e.reply ? replyHtml(e.reply, cname) : ''}</div>${e.img ? `<img loading="lazy" decoding="async" src="${src(e.img)}" alt="">` : ''}</div>`;
+        list += `<div role="button" tabindex="0" class="ah-ev" ${attr}><time>${time(e.t, e.meal || e.reply)}</time><div class="ah-b"><div class="ah-k">${e.k}</div><div class="ah-t">${esc(e.ko)}</div>${e.sub ? `<div class="ah-s">${esc(e.sub)}</div>` : ''}${e.type === 'meal' ? replyHtml(e.meal, cname) : e.reply ? replyHtml(e.reply, cname) : ''}</div>${e.img ? `<img loading="lazy" decoding="async" src="${src(e.img)}" alt="">` : ''}</div>`;
     }
     return `
     <div class="ah-dhead"><div class="ah-bigd">${big}</div><div class="ah-ctl">${ctl}</div></div>
@@ -1117,13 +1184,28 @@ function setHtml(h, ch) {
     for (const id of S[prov + 'Models'] || []) if (!known.has(id)) known.set(id, id);
     const model = S[prov + 'Model'] || '';
     const custom = st.customModel || !known.has(model);
-    const hs = h.settings;
+    const hs = (rawHouse(charWho()) || h).settings;      // 방 구도·그림체는 한 벌(캐릭터 집 기준)
+    const now = storyNow(); const ck = clockOf() || {};
     let profiles = [];
     try { profiles = ctx().ConnectionManagerRequestService.getSupportedProfiles(); } catch { /* 연결 관리자 없음 */ }
     const keyPh = { openai: 'sk-...', gemini: 'Gemini API 키', compat: '키 (없는 곳은 비워 둠)' }[prov];
-    const whoSwitch = `<div class="ah-who">${btn('who', esc(curChar().name), `ah-whob ${st.who === 'char' ? 'ah-sel' : ''}`, 'data-who="char"')}${btn('who', esc(whoName('user')), `ah-whob ${st.who === 'user' ? 'ah-sel' : ''}`, 'data-who="user"')}</div>`;
+    const person = key => { const w = key === 'user' ? userWho() : charWho(); const hh = rawHouse(w); const sc = key === 'user' ? 'hu' : 'hc';
+        return `<div class="ah-person"><b>${esc(w.name)}</b>
+        <span class="ah-lbl2">기준 사진 (얼굴을 맞추는 데 씀 · 최대 4장)</span>
+        <div class="ah-refs">${h.album.filter(e => e.reference && e.file && whoOf(e) === key).slice(-4).map(e => `<img role="button" tabindex="0" data-act="shot" data-id="${e.id}" src="${src(e.file)}" alt="기준 사진">`).join('') || '<em>아직 없어요</em>'}</div>
+        <div class="ah-row ah-wrap">${btn('refUpload', `${icon('fa-upload')} 기준 사진 넣기`, 'ah-pill ah-soft', `data-who="${key}"`)}${btn('avatarRef', `${icon('fa-user')} 아바타 쓰기`, 'ah-pill ah-soft', `data-who="${key}"`)}</div>
+        <label>생김새 (그림용)${ta(sc, 'look', hh.settings.look, '머리, 체형, 인상 등. 영어로 적으면 더 잘 따라요')}</label>
+        <label>어떤 집인지${ta(sc, 'place', hh.settings.place, '오래된 원룸, 바닷가 오두막 등')}</label></div>`; };
     return `<div class="ah-sub"><b>설정</b></div>
-    ${whoSwitch}
+    <div class="ah-setcard" id="ah_sec_clock"><h4>이야기 속 시간</h4>
+        ${chips('c', 'mode', [['chat', '채팅에서 읽기'], ['manual', '직접 입력'], ['real', '실제 날짜']], now.mode)}
+        <div class="ah-big ah-clocknow">${dateLabel(now.date)}${now.time ? ' ' + now.time : ''} <small>${Number(now.date.slice(0, 4))}년</small></div>
+        <div class="ah-dim">${now.src === 'chat' ? `채팅 ${now.idx + 1}번째 글에 적힌 날짜예요.` : now.mode === 'chat' ? `채팅에서 날짜를 찾지 못했어요. ${ck.date ? '아래에 적어 둔 날짜를 써요.' : '지금은 실제 날짜를 쓰고 있어요. 아래에 이야기 속 날짜를 적어 두세요.'}` : now.mode === 'manual' ? '직접 정한 날짜예요. 이야기가 넘어가면 여기서 바꿔 주세요.' : '실제 달력을 그대로 써요.'}</div>
+        ${now.mode === 'real' ? '' : `<label>${now.mode === 'chat' ? '채팅에 날짜가 없을 때 쓸 날짜' : '날짜'}<input class="ah-in" type="date" data-scope="c" data-key="date" value="${esc(ck.date || '')}"></label>
+        <label>시각 (비워도 됨)<input class="ah-in" type="time" data-scope="c" data-key="time" value="${esc(ck.time || '')}"></label>
+        <div class="ah-row ah-wrap">${btn('clockShift', '‹ 하루 전', 'ah-pill ah-soft', 'data-n="-1"')}${btn('clockShift', '하루 뒤 ›', 'ah-pill ah-soft', 'data-n="1"')}</div>`}
+        <div class="ah-dim">일기·달력·오늘 차림·기념일의 "오늘"이 이 날짜로 돌아가요. "채팅에서 읽기"는 글에 적힌 날짜(2025-03-14, 3월 14일, March 14 같은 꼴)만 읽고 모델을 부르지 않아요. 이미 남긴 기록의 날짜는 바뀌지 않아요.</div>
+    </div>
     <div class="ah-setcard"><h4>AI 모델</h4>
         <label>캐릭터의 말 · 한마디, 일기의 한 줄<select class="ah-in" data-scope="s" data-key="profileId"><option value="">지금 연결된 모델</option>${profiles.map(p2 => `<option value="${esc(p2.id)}" ${p2.id === S.profileId ? 'selected' : ''}>${esc(p2.name)}</option>`).join('')}</select></label>
         <label>판단 · 작성 · 이미지 프롬프트, 처음 살림, 채팅에서 가져오기<select class="ah-in" data-scope="s" data-key="profileWork"><option value="__same" ${S.profileWork === '__same' ? 'selected' : ''}>위와 같은 모델</option><option value="" ${S.profileWork === '' ? 'selected' : ''}>지금 연결된 모델</option>${profiles.map(p2 => `<option value="${esc(p2.id)}" ${p2.id === S.profileWork ? 'selected' : ''}>${esc(p2.name)}</option>`).join('')}</select></label>
@@ -1154,6 +1236,7 @@ function setHtml(h, ch) {
         ${S.styleMode === 'manual' ? ta('s', 'styleManual', S.styleManual, '직접 쓰는 그림체 프롬프트 (영어 권장). {{묘사}}를 넣으면 그 자리에 장면 묘사가 들어가고, 없으면 맨 뒤에 붙어요.', 5)
             : S.styleMode === 'natural' || !(S.styleMode in STYLES) ? '<div class="ah-dim">기본: 친구가 폰으로 찍어 준 자연스러운 스냅 사진처럼 그려요. 포즈 잡은 화보나 광고 느낌을 피하고, 기준 사진의 얼굴을 지키게 합니다. 기본 문장의 내용은 화면에 보이지 않고, 프롬프트 창에는 {{기본:…}} 표시로만 나와요. 직접 쓰려면 "수동"을 고르세요.</div>'
             : `<div class="ah-dim">자동: ${esc(STYLES[S.styleMode][1])}</div>`}
+        <label>덧붙일 그림체 (비워도 됨)${ta('h', 'style', hs.style)}</label>
     </div>
     <div class="ah-setcard"><h4>이미지 프롬프트</h4>
         <span class="ah-lbl2">묘사 부분</span>${onoff('writer', '모델이 시트를 읽고 쓰기', '기본 문장만')}
@@ -1166,7 +1249,7 @@ function setHtml(h, ch) {
         <label>고정: 시트 기반 기준 얼굴 (증명사진)${ta('fx', 'face', S.fixed.face, '', 4)}</label>
         <div class="ah-row">${btn('fixedReset', '고정 프롬프트를 기본값으로', 'ah-pill ah-soft')}</div>
     </div>
-    <div class="ah-setcard" id="ah_sec_room"><h4>방 구도 · ${esc(ch.name)}</h4>
+    <div class="ah-setcard" id="ah_sec_room"><h4>방 구도</h4>
         ${chips('h', 'roomView', Object.entries(VIEWS).map(([k, v]) => [k, v[0]]), hs.roomView in VIEWS ? hs.roomView : 'wide')}
         <span class="ah-lbl2">그림 모양</span>${chips('h', 'roomSize', Object.entries(ROOM_SIZES).map(([k, v]) => [k, v[0]]), hs.roomSize in ROOM_SIZES ? hs.roomSize : '1536x1024')}
         <span class="ah-lbl2">새 방 그림을 뽑을 때</span>${chips('h', 'roomKeep', [['false', '매번 새로 그리기 (권장)'], ['true', '이전 방 그림을 참고로 이어 그리기']], !!hs.roomKeep)}
@@ -1174,13 +1257,9 @@ function setHtml(h, ch) {
         <label>구도에 덧붙일 말 (영어 권장)${ta('h', 'roomNote', hs.roomNote, 'evening, only the desk lamp is on')}</label>
     </div>
     <div role="button" tabindex="0" class="ah-setcard ah-golink" data-act="saves"><h4>저장 · 불러오기</h4><div class="ah-dim">지금 이야기: ${esc(charWho().name)} × ${esc(userWho().name)} · 저장 ${S.archive.length}칸</div><span class="ah-go2">›</span></div>
-    <div class="ah-setcard"><h4>${esc(ch.name)}의 집</h4>
-        <span class="ah-lbl2">기준 사진 (얼굴을 맞추는 데 씀 · 최대 4장)</span>
-        <div class="ah-refs">${h.album.filter(e => e.reference && e.file && whoOf(e) === ch.key).slice(-4).map(e => `<img role="button" tabindex="0" data-act="shot" data-id="${e.id}" src="${src(e.file)}" alt="기준 사진">`).join('') || '<em>아직 없어요</em>'}</div>
-        <div class="ah-row ah-wrap">${btn('refUpload', `${icon('fa-upload')} 기준 사진 넣기`, 'ah-pill ah-soft', `data-who="${ch.key}"`)}${btn('avatarRef', `${icon('fa-user')} 아바타 쓰기`, 'ah-pill ah-soft', `data-who="${ch.key}"`)}</div>
-        <label>생김새 (그림용)${ta('h', 'look', hs.look, '머리, 체형, 인상 등. 영어로 적으면 더 잘 따라요')}</label>
-        <label>어떤 집인지${ta('h', 'place', hs.place, '오래된 원룸, 바닷가 오두막 등')}</label>
-        <label>${esc(ch.name)}의 그림에만 덧붙일 그림체${ta('h', 'style', hs.style, '비워도 됨')}</label>
+    <div class="ah-setcard"><h4>사람마다 따로</h4>
+        <div class="ah-dim">기준 사진, 생김새, 집 설명만 사람마다 따로 둬요. 나머지 설정은 둘이 같이 써요.</div>
+        ${person('char')}${person('user')}
     </div>
     <div class="ah-setcard"><h4>한마디 · 롤플</h4>
         <span class="ah-lbl2">넣거나 남기면 캐릭터의 한마디 (그때마다 모델 1번)</span>${onoff('remark', '켜기', '끄기')}
@@ -1200,13 +1279,24 @@ function setHtml(h, ch) {
         <div class="ah-dim">Snap Diary v${VERSION}</div>
     </div>`;
 }
+const SHARED_SET = ['roomView', 'roomSize', 'roomKeep', 'roomNote', 'style'];
+/** 설정은 한 벌: 캐릭터 집의 값을 페르소나 집에도 맞춰 둔다(그림을 뽑을 때는 각 집의 값을 읽으므로) */
+function syncShared() { const a = peekHouse('char'), b = peekHouse('user'); if (a && b) for (const k of SHARED_SET) b.settings[k] = a.settings[k]; }
 function setValue(scope, key, raw) {
     const h = house();
     let v = raw;
     if (BOOL_KEYS.has(key)) v = raw === 'true' || raw === true;
     if (key === 'injectDepth' || key === 'naiSteps' || key === 'naiScale') v = Math.max(0, Number(raw) || 0);
     if (typeof v === 'string') v = v.trim();
-    if (scope === 'h') { if (h) h.settings[key] = v; }
+    if (scope === 'c') {                                 // 이야기 속 시간
+        const c = ensureClock(); if (!c) return;
+        if (key === 'mode') { if (v !== 'real' && !c.date) c.date = today(); c.mode = v; }   // 직접 입력으로 바꿀 때는 지금 보이던 날짜에서 시작
+        else if (key === 'date') c.date = /^\d{4,}-\d{2}-\d{2}$/.test(v) ? v : '';
+        else if (key === 'time') c.time = /^\d{2}:\d{2}$/.test(v) ? v : '';
+        chatClock.key = null; syncToday();
+    }
+    else if (scope === 'hc' || scope === 'hu') { const hh = rawHouse(scope === 'hu' ? userWho() : charWho()); if (hh) hh.settings[key] = v; }   // 사람마다 따로: 생김새, 어떤 집
+    else if (scope === 'h') { const hh = rawHouse(charWho()); if (hh) hh.settings[key] = v; syncShared(); }   // 방 구도·덧붙일 그림체는 두 집이 같이 쓴다
     else if (scope === 'fx') S.fixed[key] = v || FIXED_DEFAULTS[key];
     else S[key] = v;
     save();
@@ -1228,7 +1318,7 @@ function render() {
     main.innerHTML = st.tab === 'set' ? (st.sub === 'saves' ? savesHtml() : setHtml(h, ch)) : st.tab === 'diary' ? diaryHtml(h, ch) : st.tab === 'album' ? albumHtml(h) : st.page ? pageHtml(h, ch) : homeHtml(h, ch);
     main.scrollTop = top;
 }
-function shortDate(ts) { const d = new Date(ts); return (d.getFullYear() !== new Date().getFullYear() ? d.getFullYear() + '.' : '') + (d.getMonth() + 1) + '.' + d.getDate(); }
+function shortDate(x) { const [y, m, d] = sday(x).split('-').map(Number); return (y !== Number(today().slice(0, 4)) ? y + '.' : '') + m + '.' + d; }
 function applyTheme() {
     let t = S.theme;
     if (t !== 'light' && t !== 'dark') {
@@ -1333,7 +1423,7 @@ function itemSheetHtml(h, id) {
     const { it, coll } = f; const ch = subj();
     return `<h3>${esc(it.name)}</h3>
         ${it.image ? `<img class="ah-full" src="${src(it.image)}" alt="">` : ''}
-        <div class="ah-dim">${COLLS[coll].title} · ${esc(it.category || '기타')}${it.author ? ' · ' + esc(it.author) : ''}${it.spot ? ' · ' + esc(it.spot) : ''} · ${dayOf(it.created_at)}${it.removed_at ? ` · ${dayOf(it.removed_at)}에 치움` : ''}</div>
+        <div class="ah-dim">${COLLS[coll].title} · ${esc(it.category || '기타')}${it.author ? ' · ' + esc(it.author) : ''}${it.spot ? ' · ' + esc(it.spot) : ''} · ${sday(it)}${it.removed_at ? ` · ${it.removed_sd || dayOf(it.removed_at)}에 치움` : ''}</div>
         ${it.note ? `<div class="ah-big">${esc(it.note)}</div>` : ''}
         ${replyHtml(it, ch?.name || '')}
         <div class="ah-row ah-wrap">
@@ -1445,7 +1535,7 @@ function shotSheetHtml(h, id) {
         <label>제목<input class="ah-in" name="caption" data-shot="${id}" value="${esc(e.caption)}"></label>
         <label>태그 (쉼표로 구분)<input class="ah-in" data-shottags="${id}" value="${esc(tagsOf(h, e).join(', '))}"></label>
         <label>무슨 사진인지 (AI가 읽는 설명)<textarea class="ah-in" rows="2" data-shotdesc="${id}">${esc(e.desc)}</textarea></label>
-        <div class="ah-dim">${KINDS[e.kind] || ''} · ${dayOf(e.created_at)}</div>
+        <div class="ah-dim">${KINDS[e.kind] || ''} · ${sday(e)}</div>
         <div class="ah-row ah-wrap">
             ${btn('fav', `${icon('fa-star')} ${e.favorite ? '즐겨찾기 빼기' : '즐겨찾기'}`, `ah-pill ${e.favorite ? 'ah-sel' : ''}`, `data-id="${id}"`)}
             ${btn('ref', `${icon('fa-user')} ${e.reference ? '기준 사진 해제' : '기준 사진으로'}`, `ah-pill ${e.reference ? 'ah-sel' : ''}`, `data-id="${id}"`)}
@@ -1459,7 +1549,7 @@ function shotSheetHtml(h, id) {
 function filesOf(houses) { return houses.filter(Boolean).flatMap(h => [...(h.album || []).map(e => e.file), ...(h.meals || []).flatMap(m => [m.photo, m.ref]), ...Object.keys(COLLS).flatMap(c => (h[c] || []).map(x => x.image))]).filter(Boolean); }
 function dlName(e) {
     const ext = (/\.(\w+)$/.exec(e.file || '') || [0, 'png'])[1];
-    return `athome-${(e.caption || KINDS[e.kind] || 'photo').replace(/[^0-9A-Za-z가-힣]+/g, '_').slice(0, 30)}-${dayOf(e.created_at)}.${ext}`;
+    return `athome-${(e.caption || KINDS[e.kind] || 'photo').replace(/[^0-9A-Za-z가-힣]+/g, '_').slice(0, 30)}-${sday(e)}.${ext}`;
 }
 /* ───────── 동작 ───────── */
 let formPhoto = null;   // 폼에 붙여 둔 사진(base64)
@@ -1500,7 +1590,7 @@ async function act(name, el, fromSheet = false) {
         case 'cal': st.cal = !st.cal; break;
         case 'date': st.date = d.date; break;
         case 'day': st.date = shiftDate(st.date, Number(d.n)); break;
-        case 'month': { const [y, m] = st.date.split('-').map(Number); st.date = dayOf(new Date(y, m - 1 + Number(d.n), 1).getTime()); break; }
+        case 'month': { const [y, m] = st.date.split('-').map(Number); st.date = dayOf(mkDate(y, m - 1 + Number(d.n), 1).getTime()); break; }
         case 'startSkip': h.settings.noStart = true; save(); break;
         case 'goMeal': closeSheet(); st.tab = 'diary'; st.page = null; st.date = today(); render(); setTimeout(() => $root.find('#ah_meal').trigger('focus'), 60); return;
         case 'mealPhoto': { if (formPhoto) formPhoto = null; else formPhoto = await pickPhoto(); keepMeal(); return; }
@@ -1510,7 +1600,7 @@ async function act(name, el, fromSheet = false) {
             const ta = $root.find('#ah_meal')[0]; const text = clip(ta?.value, 500);
             if (!text && !formPhoto) return toast('warning', '무엇을 했는지 적거나 사진을 붙여 주세요');
             const mwho = st.mealWho || st.who;
-            const m = { id: newId(), created_at: Date.now(), text, type: st.mealType, photo: null, ref: null, shot: null, who: mwho, together: mwho === 'both', reply: null, reply_at: null };
+            const m = { id: newId(), created_at: Date.now(), sd: today(), stm: storyNow().time, text, type: st.mealType, photo: null, ref: null, shot: null, who: mwho, together: mwho === 'both', reply: null, reply_at: null };
             try { if (formPhoto) { const p2 = await uploadB64(formPhoto, 'jpg', m.id); if (st.photoKeep) m.photo = p2; else m.ref = p2; } } catch (e) { toast('error', e.message); }
             formPhoto = null; st.photoKeep = true; st.mealType = 'etc'; if (ta) ta.value = '';
             h.meals.push(m); save(); render(); askRemark('meals', m.id); return;
@@ -1566,7 +1656,7 @@ async function act(name, el, fromSheet = false) {
         case 'refUpload': {
             const w = d.who === 'user' ? userWho() : d.who === 'char' ? charWho() : ch;
             const b64 = await pickPhoto(); if (!b64) return;
-            const e = { id: newId(), created_at: Date.now(), file: null, kind: 'upload', source: 'uploaded', who: w.key, prompt: '', caption: `${w.name} 기준 사진`, tags: [w.name, '얼굴'], desc: `${w.name}'s face, used as the reference for drawing`, item_ids: [], status: 'done', error: null, reference: true, favorite: false };
+            const e = { id: newId(), created_at: Date.now(), sd: today(), stm: storyNow().time, file: null, kind: 'upload', source: 'uploaded', who: w.key, prompt: '', caption: `${w.name} 기준 사진`, tags: [w.name, '얼굴'], desc: `${w.name}'s face, used as the reference for drawing`, item_ids: [], status: 'done', error: null, reference: true, favorite: false };
             try { e.file = await uploadB64(b64, 'jpg', e.id); } catch (err) { return toast('error', err.message); }
             h.album.push(e); save(); toast('success', `${w.name}의 기준 사진으로 넣었어요`);
             st.force = true; render(); st.force = false; if (sheet?.origin?.name === 'refSheet') sheet.el.innerHTML = sheetWrap(refSheetHtml()); return;
@@ -1575,6 +1665,7 @@ async function act(name, el, fromSheet = false) {
             if (d.who === st.who) return;
             await readPersona();
             st.who = d.who === 'user' ? 'user' : 'char'; st.page = null; closeSheet();
+            rawHouse(subj()); syncShared();
             st.force = true; render(); st.force = false; if (st.tab !== 'set') toTop(); maybeSeed(); return;
         }
         case 'regen': { const e = h.album.find(x => x.id === d.id); if (e) openSheet(regenFormHtml(h, e)); return; }
@@ -1637,6 +1728,7 @@ async function act(name, el, fromSheet = false) {
             if (d.key === 'quickButton') syncQuick();
             st.force = true; render(); st.force = false; return;
         }
+        case 'clockShift': { const c = ensureClock(); if (!c) return; c.date = shiftDate(c.date || today(), Number(d.n)); chatClock.key = null; syncToday(); save(); st.force = true; render(); st.force = false; return; }
         case 'fixedReset': Object.assign(S.fixed, FIXED_DEFAULTS); save(); st.force = true; render(); st.force = false; toast('success', '고정 프롬프트를 기본값으로 돌렸어요'); return;
         case 'refreshModels': {
             if (['nai', 'st'].includes(S.provider)) return;
@@ -1683,7 +1775,7 @@ async function act(name, el, fromSheet = false) {
         case 'saveItem': {
             const nm = val('name');
             if (!nm) return toast('warning', '이름을 적어 주세요');
-            const it = { id: newId(), created_at: Date.now(), name: clip(nm, 80), category: chipVals('category')[0] || '기타', note: clip(val('note'), 500), image: null, removed_at: null, reply: null, reply_at: null };
+            const it = { id: newId(), created_at: Date.now(), sd: today(), stm: storyNow().time, name: clip(nm, 80), category: chipVals('category')[0] || '기타', note: clip(val('note'), 500), image: null, removed_at: null, reply: null, reply_at: null };
             if (d.coll === 'room') it.spot = clip(val('spot'), 60);
             try { if (formPhoto) it.image = await uploadB64(formPhoto, 'jpg', it.id); } catch (e) { toast('error', e.message); }
             formPhoto = null;
@@ -1705,7 +1797,7 @@ async function act(name, el, fromSheet = false) {
             try { const old = f.it.image; f.it.image = await uploadB64(b64, 'jpg', f.it.id + '-' + Date.now().toString(36)); dropFile(h, old); save(); } catch (e) { toast('error', e.message); }
             refreshSheet(); break;
         }
-        case 'toggleRemove': { const f = findItem(h, d.id); if (!f) return; f.it.removed_at = f.it.removed_at ? null : Date.now(); save(); refreshSheet(); break; }
+        case 'toggleRemove': { const f = findItem(h, d.id); if (!f) return; f.it.removed_at = f.it.removed_at ? null : Date.now(); f.it.removed_sd = f.it.removed_at ? today() : null; save(); refreshSheet(); break; }
         case 'delItem': {
             const f = findItem(h, d.id); if (!f) return;
             if (!await confirmAsk(`「${esc(f.it.name)}」을(를) 완전히 지울까요? 잘못 넣었을 때만 쓰세요. 치우기는 기록이 남아요.`)) return;
@@ -1719,7 +1811,7 @@ async function act(name, el, fromSheet = false) {
         case 'saveMeal': {
             const text = clip(val('text'), 500);
             if (!text && !formPhoto) return toast('warning', '무슨 밥인지 적거나 사진을 붙여 주세요');
-            const m = { id: newId(), created_at: Date.now(), text, photo: null, together: chipVals('together')[0] === '1', reply: null, reply_at: null };
+            const m = { id: newId(), created_at: Date.now(), sd: today(), stm: storyNow().time, text, photo: null, together: chipVals('together')[0] === '1', reply: null, reply_at: null };
             try { if (formPhoto) m.photo = await uploadB64(formPhoto, 'jpg', m.id); } catch (e) { toast('error', e.message); }
             formPhoto = null;
             h.meals.push(m); save(); closeSheet();
@@ -1746,7 +1838,7 @@ async function act(name, el, fromSheet = false) {
         case 'saveDate': {
             const date = val('date'), title = clip(val('title'), 60);
             if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !title) return toast('warning', '날짜와 이름을 적어 주세요');
-            h.dates.push({ id: newId(), created_at: Date.now(), date, title, yearly: chipVals('yearly')[0] === '1' });
+            h.dates.push({ id: newId(), created_at: Date.now(), sd: today(), stm: storyNow().time, date, title, yearly: chipVals('yearly')[0] === '1' });
             save(); closeSheet(); st.tab = 'diary'; st.page = null; st.date = date; break;
         }
         case 'delDate': if (await confirmAsk('이 기념일을 지울까요?')) { h.dates = h.dates.filter(x => x.id !== d.id); save(); } break;
@@ -1766,7 +1858,7 @@ async function act(name, el, fromSheet = false) {
         case 'runGen': if (startGenerate(genOptions(d.kind, d.id, false))) { closeSheet(); if (d.kind !== 'item') { st.tab = d.kind === 'room' ? 'home' : 'album'; st.page = null; st.filter = 'all'; st.albumWho = 'all'; } render(); } return;
         case 'upload': {
             const b64 = await pickPhoto(); if (!b64) return;
-            const e = { id: newId(), created_at: Date.now(), file: null, kind: 'upload', source: 'uploaded', who: st.tab === 'album' && st.albumWho !== 'all' ? st.albumWho : st.who, prompt: '', caption: '', item_ids: [], status: 'done', error: null, reference: false, favorite: false };
+            const e = { id: newId(), created_at: Date.now(), sd: today(), stm: storyNow().time, file: null, kind: 'upload', source: 'uploaded', who: st.tab === 'album' && st.albumWho !== 'all' ? st.albumWho : st.who, prompt: '', caption: '', item_ids: [], status: 'done', error: null, reference: false, favorite: false };
             try { e.file = await uploadB64(b64, 'jpg', e.id); } catch (err) { return toast('error', err.message); }
             h.album.push(e); save(); if (st.tab !== 'album') st.albumWho = 'all'; st.tab = 'album'; st.page = null; st.filter = 'all'; render(); curAct = null; sheetStack = []; openSheet(shotSheetHtml(h, e.id), ['shot', e.id], { name: 'shot', data: { id: e.id } }); toast('info', '무슨 사진인지 태그와 설명을 적어 두면 AI가 알아봐요.'); return;
         }
@@ -1785,7 +1877,7 @@ async function act(name, el, fromSheet = false) {
             try {
                 if (w.isUser && !personaAvatar) throw new Error('no persona avatar');
                 const u = await toDataUrl(w.isUser ? `/User Avatars/${encodeURIComponent(personaAvatar)}` : `/characters/${encodeURIComponent(w.avatar)}`);
-                const e = { id: newId(), created_at: Date.now(), file: null, kind: 'upload', source: 'uploaded', who: w.key, prompt: '', caption: `${w.name} 아바타`, tags: [w.name, '얼굴'], desc: `${w.name}'s avatar, used as the face reference`, item_ids: [], status: 'done', error: null, reference: true, favorite: false };
+                const e = { id: newId(), created_at: Date.now(), sd: today(), stm: storyNow().time, file: null, kind: 'upload', source: 'uploaded', who: w.key, prompt: '', caption: `${w.name} 아바타`, tags: [w.name, '얼굴'], desc: `${w.name}'s avatar, used as the face reference`, item_ids: [], status: 'done', error: null, reference: true, favorite: false };
                 e.file = await uploadB64(u.split(',')[1], 'png', e.id);
                 h.album.push(e); save(); toast('success', '아바타를 기준 사진으로 넣었어요');
             } catch (e) { toast('error', '아바타를 가져오지 못했어요'); }
@@ -1828,7 +1920,7 @@ function wire(el) {
                 if (t.value === '__custom') { st.customModel = true; } else { st.customModel = false; S[t.dataset.key] = t.value; save(); }
                 st.force = true; render(); st.force = false; return;
             }
-            setValue(t.dataset.scope, t.dataset.key, t.value); return;
+            setValue(t.dataset.scope, t.dataset.key, t.value); if (t.dataset.scope === 'c') { st.force = true; render(); st.force = false; } return;
         }
         if (t.dataset.field === 'note') { const v = clip(t.value, 1000); const rec = dayRec(h, st.date); rec.note = v; if (!rec.note && !rec.char) h.days = h.days.filter(x => x !== rec); save(); }
         if (t.dataset.shottags) { const e3 = h.album.find(x => x.id === t.dataset.shottags); if (e3) { e3.tags = t.value.split(/[,，、]/).map(x => clip(x, 30)).filter(Boolean).slice(0, 12); save(); } return; }
@@ -1853,7 +1945,8 @@ async function open() {
     if (mainPopup?.dlg?.open) return;
     await readPersona();
     migratePersona();
-    st.date = today();
+    syncShared();
+    chatClock.key = null; st.date = today(); lastToday = st.date;
     render();
     maybeSeed();
     mainPopup = new c.Popup($root, c.POPUP_TYPE.TEXT, '', { wide: true, large: true, okButton: false, cancelButton: false, allowVerticalScrolling: false });
@@ -1936,8 +2029,11 @@ jQuery(async () => {
     $('#extensionsMenu').append(`<div id="athome_wand" class="extension_container"><div class="list-group-item flex-container flexGap5 interactable" tabindex="0"><div class="fa-solid fa-house-chimney extensionsMenuExtensionButton"></div><span>Snap Diary</span></div></div>`);
     $('#athome_wand').on('click', () => { open(); });
     const E = c.eventTypes;
-    c.eventSource.on(E.CHAT_CHANGED, async () => { await readPersona(); if (mainPopup?.dlg?.open) migratePersona(); st.page = null; closeSheet(); refreshPrompt(); render(); if (mainPopup?.dlg?.open) maybeSeed(); });
+    c.eventSource.on(E.CHAT_CHANGED, async () => { await readPersona(); if (mainPopup?.dlg?.open) migratePersona(); st.page = null; closeSheet(); chatClock.key = null; st.date = today(); lastToday = st.date; refreshPrompt(); render(); if (mainPopup?.dlg?.open) maybeSeed(); });
     c.eventSource.on(E.GENERATION_STARTED, () => refreshPrompt());
+    // 채팅의 날짜가 넘어가면 일기의 "오늘"도 따라간다(글만 읽는다. 모델을 부르지 않음)
+    const onChat = () => { chatClock.key = null; if (syncToday() && mainPopup?.dlg?.open) render(); };
+    for (const k of ['MESSAGE_RECEIVED', 'MESSAGE_SENT', 'MESSAGE_SWIPED', 'MESSAGE_EDITED', 'MESSAGE_UPDATED', 'MESSAGE_DELETED']) if (E[k]) c.eventSource.on(E[k], onChat);
     if (E.CHARACTER_RENAMED) c.eventSource.on(E.CHARACTER_RENAMED, (oldAvatar, newAvatar) => {
         for (const k of Object.keys(S.houses)) {
             const nk = k === oldAvatar ? newAvatar : k.startsWith(oldAvatar + '::') ? newAvatar + k.slice(oldAvatar.length) : k.endsWith('::' + oldAvatar) ? k.slice(0, -oldAvatar.length) + newAvatar : k;
@@ -1948,6 +2044,6 @@ jQuery(async () => {
         c.saveSettingsDebounced();
     });
     refreshPrompt();
-    globalThis.AtHome = { version: VERSION, composePrompt, finalPrompt, state: st, settings: () => S, house, open: () => { open(); }, buildJob, stateText, refreshPrompt };
+    globalThis.AtHome = { version: VERSION, storyNow, parseStoryTime, composePrompt, finalPrompt, state: st, settings: () => S, house, open: () => { open(); }, buildJob, stateText, refreshPrompt };
     console.log(`[Snap Diary] v${VERSION} 준비됨`);
 });
