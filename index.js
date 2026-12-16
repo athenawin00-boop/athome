@@ -2,7 +2,7 @@
  * 게임이 아니다: 게이지·레벨·알림·재촉이 없다. 그림은 "뽑기"를 누를 때만 만든다. */
 
 const MODULE = 'at_home';
-const VERSION = '0.16.3';
+const VERSION = '0.16.4';
 const PROMPT_KEY = 'at_home_state';
 const MAX_JOBS = 2;
 const ctx = () => SillyTavern.getContext();
@@ -452,7 +452,8 @@ function pickPhoto() {
             if (!f) return finish(null);
             try { finish(await readPhoto(f)); } catch (e) { toast('error', e.message); finish(null); }
         });
-        inp.addEventListener('cancel', () => finish(null));
+        inp.addEventListener('cancel', e => { e.stopPropagation(); finish(null); });   // 그냥 두면 창(dialog)까지 올라가서 실리태번이 창을 닫아 버린다
+        for (const t of ['click', 'change', 'input', 'close']) inp.addEventListener(t, e => e.stopPropagation());
         ([...document.querySelectorAll('dialog[open]')].pop() || document.body).appendChild(inp);
         inp.click();
     });
