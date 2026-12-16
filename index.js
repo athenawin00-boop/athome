@@ -1,8 +1,8 @@
-/* At Home — 롤플레이하는 캐릭터의 집을 채워 주는 실리태번 확장
+/* Snap Diary — 의식주와 한 일로 캐릭터·페르소나의 사진을 만드는 실리태번 확장 (예전 이름: At Home)
  * 게임이 아니다: 게이지·레벨·알림·재촉이 없다. 그림은 "뽑기"를 누를 때만 만든다. */
 
 const MODULE = 'at_home';
-const VERSION = '0.12.3';
+const VERSION = '0.13.0';
 const PROMPT_KEY = 'at_home_state';
 const MAX_JOBS = 2;
 const ctx = () => SillyTavern.getContext();
@@ -121,7 +121,7 @@ function src(p) { return p ? encodeURI(p.startsWith('/') ? p : '/' + p) : ''; }
 function clip(s, n) { s = String(s ?? '').trim(); return s.length > n ? s.slice(0, n) : s; }
 function dateLabel(d) { const [y, m, dd] = d.split('-').map(Number); return `${m}월 ${dd}일 ${WEEK[new Date(y, m - 1, dd).getDay()]}요일`; }
 function shiftDate(d, n) { const [y, m, dd] = d.split('-').map(Number); return dayOf(new Date(y, m - 1, dd + n).getTime()); }
-function toast(kind, msg) { try { toastr[kind](msg, 'At Home'); } catch { /* 알림 없음 */ } }
+function toast(kind, msg) { try { toastr[kind](msg, 'Snap Diary'); } catch { /* 알림 없음 */ } }
 function save() { ctx().saveSettingsDebounced(); refreshPrompt(); }
 function btn(act, label, cls = '', attr = '') {
     return `<div role="button" tabindex="0" class="ah-btn ${cls}" data-act="${act}" ${attr}>${label}</div>`;
@@ -406,7 +406,7 @@ async function callModel(sys, prompt, max, kind = 'talk') {
             const res = await CM.sendRequest(profile, [{ role: 'system', content: sys }, { role: 'user', content: prompt }], max,
                 { stream: false, extractData: true, includePreset: true, includeInstruct: true });
             return res?.content ?? '';
-        } catch (e) { console.warn('[At Home] 연결 프로필 호출 실패, 지금 연결로 다시 시도', e); }
+        } catch (e) { console.warn('[Snap Diary] 연결 프로필 호출 실패, 지금 연결로 다시 시도', e); }
     }
     return await c.generateRaw({ systemPrompt: sys, prompt, responseLength: max, trimNames: false });
 }
@@ -456,7 +456,7 @@ async function askRemark(coll, id) {
         if (line) { x.reply = line; x.reply_at = Date.now(); save(); }
         else toast('warning', '한마디가 비어서 왔어요. 추론 모델이면 답 길이를 늘려 보세요.');
     } catch (e) {
-        console.error('[At Home]', e);
+        console.error('[Snap Diary]', e);
         toast('warning', '한마디를 받지 못했어요. 모델 연결을 확인해 주세요.');
     } finally { st.busy.delete(id); render(); refreshSheet(); }
 }
@@ -482,7 +482,7 @@ async function askDayLine(date) {
         const line = cleanLine(await callModel(sys, prompt, 300), ch.name);
         if (line) { dayRec(h, date).char = line; save(); }
         else toast('warning', '한 줄이 비어서 왔어요.');
-    } catch (e) { console.error('[At Home]', e); toast('warning', '한 줄을 받지 못했어요. 모델 연결을 확인해 주세요.'); }
+    } catch (e) { console.error('[Snap Diary]', e); toast('warning', '한 줄을 받지 못했어요. 모델 연결을 확인해 주세요.'); }
     finally { st.busy.delete('day:' + date); render(); }
 }
 
@@ -520,7 +520,7 @@ async function seedHouse() {
         h.seeded = true; save();
         toast('success', `${ch.name}의 집에 원래 있던 것 ${room.length + things.length}가지를 채웠어요.`);
     } catch (e) {
-        console.warn('[At Home] 처음 살림 채우기 실패', e);
+        console.warn('[Snap Diary] 처음 살림 채우기 실패', e);
         st.seedFailed.add(key);
     } finally { st.seeding.delete(key); render(); }
 }
@@ -552,9 +552,9 @@ function refreshPrompt() {
     if (S.inject && ch) {
         const full = h => h && (h.room?.length || h.wardrobe?.length || h.books?.length || h.meals?.length || h.settings?.place);
         const hc = peekHouse('char');
-        if (full(hc)) text = '[At Home: {{char}}\'s home as it is right now, furnished by {{user}}. Background knowledge only. {{char}} lives with these things and may bring them up when it fits naturally; never list them unprompted.]\n' + stateText(hc);
+        if (full(hc)) text = '[Snap Diary: {{char}}\'s home as it is right now, furnished by {{user}}. Background knowledge only. {{char}} lives with these things and may bring them up when it fits naturally; never list them unprompted.]\n' + stateText(hc);
         const hu = peekHouse('user');
-        if (full(hu)) text += (text ? '\n' : '') + '[At Home: {{user}}\'s own home as it is right now. Background knowledge only; {{char}} knows it only as far as the story has shown it.]\n' + stateText(hu, false);
+        if (full(hu)) text += (text ? '\n' : '') + '[Snap Diary: {{user}}\'s own home as it is right now. Background knowledge only; {{char}} knows it only as far as the story has shown it.]\n' + stateText(hu, false);
         text = c.substituteParams(text);
     }
     c.setExtensionPrompt(PROMPT_KEY, text, 1, Number(S.injectDepth) || 0, false, 0);
@@ -737,7 +737,7 @@ async function finalPrompt(h, job) {
     if (job.prompt) return job.prompt;                 // 직접 고친 프롬프트나 고쳐 뽑기는 그대로
     if (S.writer && job.task) {
         try { job.written = await writeBody(h, job); return composePrompt(job, job.written); }
-        catch (e) { console.warn('[At Home] 이미지 프롬프트 쓰기 실패', e); toast('warning', '모델이 프롬프트를 쓰지 못해서 기본 문장으로 뽑아요.'); }
+        catch (e) { console.warn('[Snap Diary] 이미지 프롬프트 쓰기 실패', e); toast('warning', '모델이 프롬프트를 쓰지 못해서 기본 문장으로 뽑아요.'); }
     }
     return composePrompt(job, job.body);
 }
@@ -828,7 +828,7 @@ function startGenerate(o) {
     (async () => {
         let p = null, err = null;
         try { job.prompt = await finalPrompt(h, job); entry.prompt = job.prompt; const got = await callImageApi(job); entry.desc = job.written || job.body || ''; entry.tags = [...new Set([...(job.tagNames || []), ...namesOf(h, job.item_ids)].filter(Boolean))]; if (got.path) p = got.path; else { const img = await compact(got); p = await uploadB64(img.b64, img.format, entry.id); } }
-        catch (e) { err = clip(e?.message || String(e), 500); console.error('[At Home] 그림 뽑기 실패', e); }
+        catch (e) { err = clip(e?.message || String(e), 500); console.error('[Snap Diary] 그림 뽑기 실패', e); }
         st.jobs.delete(entry.id);
         if (!h.album.includes(entry)) { if (p) { entry.file = null; dropFile(h, p); } return; }   // 기다리는 사이에 지움
         if (p) {
@@ -1170,7 +1170,7 @@ function setHtml(h, ch) {
         <span class="ah-lbl2">집 화면 맨 위의 한마디 줄 (내 집에서는 오늘 메모)</span>${onoff('homeLine', '보이기', '숨기기')}
         <span class="ah-lbl2">채팅 입력창의 바로가기 버튼</span>${onoff('quickButton', '보이기', '숨기기')}
         <span class="ah-lbl2">색</span>${chips('s', 'theme', [['auto', '실리태번 테마에 맞춤'], ['light', '밝게'], ['dark', '어둡게']], S.theme)}
-        <div class="ah-dim">At Home v${VERSION}</div>
+        <div class="ah-dim">Snap Diary v${VERSION}</div>
     </div>`;
 }
 function setValue(scope, key, raw) {
@@ -1502,7 +1502,7 @@ async function act(name, el, fromSheet = false) {
                 if (['char', 'user', 'both'].includes(data.who)) st.mealWho = data.who;
                 if (data.type in TYPES) st.mealType = data.type;
                 st.drafting = false; $root.find('#ah_meal').val(''); st.force = true; render(); st.force = false; $root.find('#ah_meal').val(text).trigger('focus');
-            } catch (e) { console.warn('[At Home] 채팅에서 가져오기 실패', e); st.drafting = false; keepMeal(); toast('warning', '채팅에서 가져오지 못했어요. 모델 연결을 확인해 주세요.'); }
+            } catch (e) { console.warn('[Snap Diary] 채팅에서 가져오기 실패', e); st.drafting = false; keepMeal(); toast('warning', '채팅에서 가져오지 못했어요. 모델 연결을 확인해 주세요.'); }
             return;
         }
         case 'meal': {
@@ -1778,7 +1778,7 @@ function genOptions(kind, id, dry) {
 function wire(el) {
     el.addEventListener('click', e => {
         const t = e.target.closest('[data-act]');
-        if (t && el.contains(t)) act(t.dataset.act, t, el.classList.contains('ah-sheet')).catch(err => { console.error('[At Home]', err); toast('error', err.message || '문제가 생겼어요'); });
+        if (t && el.contains(t)) act(t.dataset.act, t, el.classList.contains('ah-sheet')).catch(err => { console.error('[Snap Diary]', err); toast('error', err.message || '문제가 생겼어요'); });
     });
     el.addEventListener('keydown', e => {
         if (e.key !== 'Enter' && e.key !== ' ') return;
@@ -1868,7 +1868,7 @@ async function fetchModels(prov) {
     return ((await r.json()).data || []).map(m => m.id).filter(id => /image/i.test(id) && !/dall-e/i.test(id)).sort().reverse();
 }
 function settingsHtml() {
-    return `<div class="inline-drawer" id="athome_settings"><div class="inline-drawer-toggle inline-drawer-header"><b>At Home <small>v${VERSION}</small></b><div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div></div>
+    return `<div class="inline-drawer" id="athome_settings"><div class="inline-drawer-toggle inline-drawer-header"><b>Snap Diary <small>v${VERSION}</small></b><div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div></div>
     <div class="inline-drawer-content"><div class="ah-set">
         <div class="menu_button menu_button_icon" id="ah_open"><i class="fa-solid fa-house-chimney"></i><span>지금 캐릭터의 집 열기</span></div>
         <small>API 키, 모델, 그림체, 프롬프트, 한마디 설정은 집 화면 아래의 "설정" 탭에 있어요.</small>
@@ -1887,7 +1887,7 @@ function syncQuick() {
     const b = document.createElement('div');
     b.id = 'athome_quick';
     b.className = 'fa-solid fa-house-chimney interactable';
-    b.title = `At Home v${VERSION}`;
+    b.title = `Snap Diary v${VERSION}`;
     b.tabIndex = 0;
     b.addEventListener('click', () => { open(); });
     document.getElementById('rightSendForm')?.prepend(b);
@@ -1901,7 +1901,7 @@ jQuery(async () => {
     bindSettings();
     syncQuick();
     readPersona();
-    $('#extensionsMenu').append(`<div id="athome_wand" class="extension_container"><div class="list-group-item flex-container flexGap5 interactable" tabindex="0"><div class="fa-solid fa-house-chimney extensionsMenuExtensionButton"></div><span>At Home</span></div></div>`);
+    $('#extensionsMenu').append(`<div id="athome_wand" class="extension_container"><div class="list-group-item flex-container flexGap5 interactable" tabindex="0"><div class="fa-solid fa-house-chimney extensionsMenuExtensionButton"></div><span>Snap Diary</span></div></div>`);
     $('#athome_wand').on('click', () => { open(); });
     const E = c.eventTypes;
     c.eventSource.on(E.CHAT_CHANGED, async () => { await readPersona(); if (mainPopup?.dlg?.open) migratePersona(); st.page = null; closeSheet(); refreshPrompt(); render(); if (mainPopup?.dlg?.open) maybeSeed(); });
@@ -1917,5 +1917,5 @@ jQuery(async () => {
     });
     refreshPrompt();
     globalThis.AtHome = { version: VERSION, composePrompt, finalPrompt, state: st, settings: () => S, house, open: () => { open(); }, buildJob, stateText, refreshPrompt };
-    console.log(`[At Home] v${VERSION} 준비됨`);
+    console.log(`[Snap Diary] v${VERSION} 준비됨`);
 });
