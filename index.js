@@ -2,7 +2,7 @@
  * 게임이 아니다: 게이지·레벨·알림·재촉이 없다. 그림은 "뽑기"를 누를 때만 만든다. */
 
 const MODULE = 'at_home';
-const VERSION = '0.2.0';
+const VERSION = '0.2.1';
 const PROMPT_KEY = 'at_home_state';
 const MAX_JOBS = 2;
 const ctx = () => SillyTavern.getContext();
@@ -21,9 +21,16 @@ const DEFAULTS = {
     geminiKey: '',
     geminiModel: 'gemini-3.1-flash-image',
     theme: 'auto',
+    openaiModels: [],
+    geminiModels: [],
     houses: {},
 };
 
+// 2026-12 기준 문서에 있는 이미지 모델. 설정의 "목록 새로 받기"로 계정에서 쓸 수 있는 것을 다시 읽는다.
+const MODELS = {
+    openai: [['gpt-image-2.6-flare', 'GPT Image 2.6 Flare (빠름)'], ['gpt-image-2.6-sunburst', 'GPT Image 2.6 Sunburst (정밀)'], ['gpt-image-2.5-flare', 'GPT Image 2.5 Flare'], ['gpt-image-2.5-sunburst', 'GPT Image 2.5 Sunburst'], ['gpt-image-2', 'GPT Image 2']],
+    gemini: [['gemini-3.1-flash-image', 'Nano Banana 2'], ['gemini-3.1-flash-lite-image', 'Nano Banana 2 Lite (싸고 빠름)'], ['gemini-3-pro-image', 'Nano Banana Pro'], ['gemini-2.5-flash-image', 'Nano Banana (예전 모델)']],
+};
 const COLLS = {
     room: { title: '방', icon: 'fa-couch', add: '방에 들이기', cats: ['가구', '가전', '소품', '주방', '기타'], en: 'Room' },
     wardrobe: { title: '옷장', icon: 'fa-shirt', add: '옷 넣어 주기', cats: ['겉옷', '상의', '하의', '신발', '기타'], en: 'Wardrobe' },
@@ -351,10 +358,12 @@ async function callImageApi(job) {
     if (S.provider === 'gemini') {
         if (!S.geminiKey) throw new Error('Gemini API 키가 없어요. 확장 탭 > At Home에서 넣어 주세요.');
         const parts = [{ text: job.prompt }, ...refs.map(u => ({ inline_data: { mime_type: u.slice(5, u.indexOf(';')), data: u.split(',')[1] } }))];
-        const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(S.geminiModel)}:generateContent`, {
+        const send = cfg => fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(S.geminiModel)}:generateContent`, {
             method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': S.geminiKey },
-            body: JSON.stringify({ contents: [{ parts }], generationConfig: { responseModalities: ['TEXT', 'IMAGE'], imageConfig: { aspectRatio: job.aspect } } }),
+            body: JSON.stringify({ contents: [{ parts }], generationConfig: { responseModalities: ['TEXT', 'IMAGE'], ...cfg } }),
         });
+        let r = await send({ responseFormat: { image: { aspectRatio: job.aspect } } });
+        if (r.status === 400) r = await send({ imageConfig: { aspectRatio: job.aspect } });   // 예전 요청 모양
         if (!r.ok) throw await apiError(r);
         const j = await r.json();
         for (const p of j?.candidates?.[0]?.content?.parts || []) {
@@ -788,6 +797,8 @@ async function act(name, el) {
         else g.querySelectorAll('.ah-chip').forEach(x => x.classList.toggle('ah-sel', x === el));
         return;
     }
+    if (name === 'close') { mainPopup?.complete(ctx().POPUP_RESULT.AFFIRMATIVE); return; }
+    if (name === 'closeSheet') { closeSheet(); return; }
     if (!h) return;
     switch (name) {
         case 'tab': st.tab = d.tab; st.page = null; toTop(); break;
@@ -799,8 +810,6 @@ async function act(name, el) {
         case 'day': st.date = shiftDate(st.date, Number(d.n)); break;
         case 'month': { const [y, m] = st.date.split('-').map(Number); st.date = dayOf(new Date(y, m - 1 + Number(d.n), 1).getTime()); break; }
         case 'add': openSheet(addSheetHtml()); return;
-        case 'closeSheet': closeSheet(); return;
-        case 'close': mainPopup?.complete(ctx().POPUP_RESULT.AFFIRMATIVE); return;
         case 'goMeal': closeSheet(); st.tab = 'diary'; st.page = null; st.date = today(); render(); setTimeout(() => $root.find('#ah_meal').trigger('focus'), 60); return;
         case 'mealPhoto': { if (formPhoto) formPhoto = null; else { formPhoto = await pickPhoto(); if (formPhoto) st.together = true; } keepMeal(); return; }
         case 'mealTogether': st.together = !st.together; keepMeal(); return;
@@ -988,6 +997,18 @@ function open() {
 }
 
 /* ───────── 확장 탭 설정 ───────── */
+async function fetchModels(prov) {
+    if (prov === 'gemini') {
+        if (!S.geminiKey) throw new Error('Gemini API 키를 먼저 넣어 주세요.');
+        const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000', { headers: { 'x-goog-api-key': S.geminiKey } });
+        if (!r.ok) throw await apiError(r);
+        return ((await r.json()).models || []).filter(m => /image/i.test(m.name) && !/imagen|embedding/i.test(m.name) && (m.supportedGenerationMethods || ['generateContent']).includes('generateContent')).map(m => m.name.replace(/^models\//, '')).sort().reverse();
+    }
+    if (!S.openaiKey) throw new Error('OpenAI API 키를 먼저 넣어 주세요.');
+    const r = await fetch(`${S.openaiBase.replace(/\/+$/, '')}/models`, { headers: { Authorization: 'Bearer ' + S.openaiKey } });
+    if (!r.ok) throw await apiError(r);
+    return ((await r.json()).data || []).map(m => m.id).filter(id => /image/i.test(id) && !/dall-e/i.test(id)).sort().reverse();
+}
 function settingsHtml() {
     return `<div class="inline-drawer" id="athome_settings"><div class="inline-drawer-toggle inline-drawer-header"><b>At Home <small>v${VERSION}</small></b><div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div></div>
     <div class="inline-drawer-content"><div class="ah-set">
@@ -1002,13 +1023,17 @@ function settingsHtml() {
         <label>이미지 API<select class="text_pole" id="ah_provider"><option value="openai">OpenAI</option><option value="gemini">Gemini</option></select></label>
         <div data-p="openai">
             <label>OpenAI API 키<input type="password" class="text_pole" id="ah_okey" autocomplete="off" placeholder="sk-..."></label>
-            <label>모델<input class="text_pole" id="ah_omodel"></label>
-            <label>품질<select class="text_pole" id="ah_quality"><option value="low">low</option><option value="medium">medium</option><option value="high">high</option></select></label>
+            <label>모델<select class="text_pole" id="ah_omodel_sel"></select></label>
+            <input class="text_pole" id="ah_omodel" placeholder="모델 이름 직접 입력">
+            <div class="menu_button menu_button_icon ah-refresh" data-p-refresh="openai"><i class="fa-solid fa-rotate"></i><span>모델 목록 새로 받기</span></div>
+            <label>품질<select class="text_pole" id="ah_quality"><option value="low">low (빠르고 싸게)</option><option value="medium">medium</option><option value="high">high</option><option value="xhigh">xhigh (2.5 이상만)</option><option value="max">max (2.5 이상만)</option></select></label>
             <label>API 주소<input class="text_pole" id="ah_obase"></label>
         </div>
         <div data-p="gemini">
             <label>Gemini API 키<input type="password" class="text_pole" id="ah_gkey" autocomplete="off"></label>
-            <label>모델<input class="text_pole" id="ah_gmodel"></label>
+            <label>모델<select class="text_pole" id="ah_gmodel_sel"></select></label>
+            <input class="text_pole" id="ah_gmodel" placeholder="모델 이름 직접 입력">
+            <div class="menu_button menu_button_icon ah-refresh" data-p-refresh="gemini"><i class="fa-solid fa-rotate"></i><span>모델 목록 새로 받기</span></div>
         </div>
         <small>그림은 집 화면에서 "뽑기"를 누를 때만 만들어요. 키는 실리태번 설정 파일(settings.json)에 그대로 저장됩니다.</small>
     </div></div></div>`;
@@ -1025,6 +1050,34 @@ function bindSettings() {
     bind('#ah_provider', 'provider'); bind('#ah_okey', 'openaiKey'); bind('#ah_omodel', 'openaiModel'); bind('#ah_quality', 'quality'); bind('#ah_obase', 'openaiBase');
     bind('#ah_theme', 'theme'); $('#ah_theme').on('change', () => render());
     bind('#ah_gkey', 'geminiKey'); bind('#ah_gmodel', 'geminiModel');
+    const fillModels = (prov) => {
+        const key = prov + 'Model', $sel = $(prov === 'openai' ? '#ah_omodel_sel' : '#ah_gmodel_sel'), $inp = $(prov === 'openai' ? '#ah_omodel' : '#ah_gmodel');
+        const known = new Map(MODELS[prov]);
+        for (const id of S[prov + 'Models'] || []) if (!known.has(id)) known.set(id, id);
+        $sel.empty();
+        for (const [id, label] of known) $sel.append($('<option>').val(id).text(label === id ? id : `${label} · ${id}`));
+        $sel.append('<option value="__custom">직접 입력…</option>');
+        const custom = !known.has(S[key]);
+        $sel.val(custom ? '__custom' : S[key]); $inp.toggle(custom).val(S[key]);
+    };
+    for (const prov of ['openai', 'gemini']) {
+        fillModels(prov);
+        $(prov === 'openai' ? '#ah_omodel_sel' : '#ah_gmodel_sel').on('change', function () {
+            const v = String($(this).val());
+            const $inp = $(prov === 'openai' ? '#ah_omodel' : '#ah_gmodel');
+            if (v === '__custom') { $inp.show().trigger('focus'); return; }
+            S[prov + 'Model'] = v; $inp.hide().val(v); save();
+        });
+    }
+    $('#athome_settings [data-p-refresh]').on('click', async function () {
+        const prov = this.dataset.pRefresh;
+        try {
+            const ids = await fetchModels(prov);
+            if (!ids.length) return toast('warning', '이미지 모델을 찾지 못했어요. 기본 목록을 그대로 써요.');
+            S[prov + 'Models'] = ids; save(); fillModels(prov);
+            toast('success', `이미지 모델 ${ids.length}개를 받았어요.`);
+        } catch (e) { toast('error', '목록을 받지 못했어요. ' + (e.message || '')); }
+    });
     showProvider();
     $('#ah_open').on('click', () => { open(); });
     const fillProfiles = () => {

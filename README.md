@@ -46,9 +46,9 @@ https://github.com/athenawin00-boop/athome
 
 확장 탭 > At Home에서 OpenAI 또는 Gemini를 고르고 API 키를 넣습니다.
 
-- OpenAI: 기본 모델 `gpt-image-2.6-flare`. 참고 그림이 있으면 `/images/edits`, 없으면 `/images/generations`
-- Gemini: 기본 모델 `gemini-3.1-flash-image`
-- 모델 이름은 자주 바뀝니다. 안 되면 설정에서 지금 쓸 수 있는 이름으로 바꿔 주세요.
+- OpenAI: 모델은 드롭다운에서 고른다(기본 `gpt-image-2.6-flare`). 참고 그림이 있으면 `/images/edits`, 없으면 `/images/generations`
+- Gemini: 모델은 드롭다운에서 고른다(기본 `gemini-3.1-flash-image`, Nano Banana 2)
+- 모델 이름은 자주 바뀝니다. 키를 넣고 **모델 목록 새로 받기**를 누르면 그 계정에서 쓸 수 있는 이미지 모델로 목록을 채웁니다. 목록에 없으면 "직접 입력"을 고릅니다.
 - 앨범에서 사진을 **기준 사진**으로 정해 두면 입은 모습을 뽑을 때 같이 보내 얼굴을 맞춥니다. 집 화면 오른쪽 위 ⋯에서 캐릭터 아바타를 기준 사진으로 넣을 수 있습니다.
 - 집 설정에서 생김새, 어떤 집인지, 그림체를 캐릭터마다 적어 둡니다.
 
