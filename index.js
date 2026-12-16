@@ -2,7 +2,7 @@
  * 게임이 아니다: 게이지·레벨·알림·재촉이 없다. 그림은 "뽑기"를 누를 때만 만든다. */
 
 const MODULE = 'at_home';
-const VERSION = '0.16.1';
+const VERSION = '0.16.2';
 const PROMPT_KEY = 'at_home_state';
 const MAX_JOBS = 2;
 const ctx = () => SillyTavern.getContext();
@@ -1545,7 +1545,7 @@ function shotSheetHtml(h, id) {
         <div class="ah-row ah-wrap">
             ${btn('fav', `${icon('fa-star')} ${e.favorite ? '즐겨찾기 빼기' : '즐겨찾기'}`, `ah-pill ${e.favorite ? 'ah-sel' : ''}`, `data-id="${id}"`)}
             ${btn('ref', `${icon('fa-user')} ${e.reference ? '기준 사진 해제' : '기준 사진으로'}`, `ah-pill ${e.reference ? 'ah-sel' : ''}`, `data-id="${id}"`)}
-            <a class="ah-btn ah-pill" href="${src(e.file)}" download="${esc(dlName(e))}">${icon('fa-download')} 저장하기</a>
+            <a class="ah-btn ah-pill" data-act="saveShot" data-id="${id}" href="${src(e.file)}" download="${esc(dlName(e))}">${icon('fa-download')} 저장하기</a>
             ${e.source === 'generated' ? btn('regen', `${icon('fa-rotate')} 다시 뽑기`, 'ah-pill', `data-id="${id}"`) : ''}
             ${btn('gen', `${icon('fa-wand-magic-sparkles')} 고쳐 뽑기`, 'ah-pill', `data-kind="edit" data-id="${id}"`)}
             ${btn('delShot', `${icon('fa-trash')} 지우기`, 'ah-pill', `data-id="${id}"`)}
@@ -1553,6 +1553,7 @@ function shotSheetHtml(h, id) {
         ${e.prompt ? `<details class="ah-past"><summary>보낸 프롬프트</summary><div class="ah-dim">${esc(e.prompt)}</div></details>` : ''}`;
 }
 function filesOf(houses) { return houses.filter(Boolean).flatMap(h => [...(h.album || []).map(e => e.file), ...(h.meals || []).flatMap(m => [m.photo, m.ref]), ...Object.keys(COLLS).flatMap(c => (h[c] || []).map(x => x.image))]).filter(Boolean); }
+function isIOS() { return /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1); }
 function dlName(e) {
     const ext = (/\.(\w+)$/.exec(e.file || '') || [0, 'png'])[1];
     return `athome-${(e.caption || KINDS[e.kind] || 'photo').replace(/[^0-9A-Za-z가-힣]+/g, '_').slice(0, 30)}-${sday(e)}.${ext}`;
@@ -1860,6 +1861,18 @@ async function act(name, el, fromSheet = false) {
             h.album.push(e); save(); if (st.tab !== 'album') st.albumWho = 'all'; st.tab = 'album'; st.page = null; st.filter = 'all'; render(); curAct = null; sheetStack = []; openSheet(shotSheetHtml(h, e.id), ['shot', e.id], { name: 'shot', data: { id: e.id } }); toast('info', '무슨 사진인지 태그와 설명을 적어 두면 AI가 알아봐요.'); return;
         }
         case 'favTile': { const e = h.album.find(x => x.id === d.id); if (e) { e.favorite = !e.favorite; save(); } break; }
+        case 'saveShot': {                               // 아이폰·아이패드만: 공유 창(→ "이미지 저장")을 띄운다. 그 밖에는 링크가 그대로 내려받는다
+            if (!isIOS()) return;
+            const e = h.album.find(x => x.id === d.id); if (!e) return;
+            try {
+                const blob = await (await fetch(src(e.file))).blob();
+                const file = new File([blob], dlName(e), { type: blob.type || 'image/jpeg' });
+                if (navigator.canShare?.({ files: [file] })) { await navigator.share({ files: [file] }); return; }
+            } catch (err) { if (err?.name === 'AbortError') return; }
+            sheet?.el.querySelector('.ah-full')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+            toast('info', '사진을 길게 눌러 "사진 앱에 저장"을 골라 주세요');
+            return;
+        }
         case 'fav': { const e = h.album.find(x => x.id === d.id); if (e) { e.favorite = !e.favorite; save(); refreshSheet(); } break; }
         case 'ref': { const e = h.album.find(x => x.id === d.id); if (e) { e.reference = !e.reference; save(); refreshSheet(); } break; }
         case 'delShot': {
@@ -1899,6 +1912,7 @@ function genOptions(kind, id, dry) {
 function wire(el) {
     el.addEventListener('click', e => {
         const t = e.target.closest('[data-act]');
+        if (t && el.contains(t) && t.dataset.act === 'saveShot' && isIOS()) e.preventDefault();   // 아이폰은 파일 앱이 아니라 사진 앱으로 보낸다
         if (t && el.contains(t)) act(t.dataset.act, t, el.classList.contains('ah-sheet')).catch(err => { console.error('[Snap Diary]', err); toast('error', err.message || '문제가 생겼어요'); });
     });
     el.addEventListener('keydown', e => {
