@@ -2,7 +2,7 @@
  * 게임이 아니다: 게이지·레벨·알림·재촉이 없다. 그림은 "뽑기"를 누를 때만 만든다. */
 
 const MODULE = 'at_home';
-const VERSION = '0.12.2';
+const VERSION = '0.12.3';
 const PROMPT_KEY = 'at_home_state';
 const MAX_JOBS = 2;
 const ctx = () => SillyTavern.getContext();
@@ -260,7 +260,7 @@ function saveSheetHtml(a) {
     return `<h3>${pad(a.no || 0)}번 저장</h3>${pic ? `<img class="ah-full" src="${src(pic.file)}" alt="">` : ''}
         <div class="ah-dim">${esc(a.charName || '')} × ${esc(a.userName || '')} · ${saveStamp(a.saved_at)} · ${saveCount(a)}</div>
         <label>제목<input class="ah-in" data-scope="aname" data-key="${a.id}" value="${esc(a.name)}"></label>
-        <label>메모<textarea class="ah-in" rows="2" data-scope="amemo" data-key="${a.id}" placeholder="알아보기 위한 메모. 어디까지 진행했는지 등">${esc(a.memo)}</textarea></label>
+        <label>메모<textarea class="ah-in" rows="2" data-scope="amemo" data-key="${a.id}">${esc(a.memo)}</textarea></label>
         <div class="ah-rowbtn">${btn('saveOver', '지금 상태로 덮어쓰기', 'ah-no', `data-id="${a.id}"`)}${btn('saveLoad', '불러오기', 'ah-yes', `data-id="${a.id}"`)}</div>
         <div class="ah-opt ah-warn" role="button" tabindex="0" data-act="saveDel" data-id="${a.id}">이 저장 지우기</div>`;
 }
@@ -1237,7 +1237,9 @@ function openSheet(html, key = null, origin = null) {
     const popup = new c.Popup(el, c.POPUP_TYPE.TEXT, '', { okButton: false, cancelButton: false, allowVerticalScrolling: true, onClose: () => { if (sheet?.el === el) { sheet = null; sheetStack = []; } } });
     sheet = { el, popup, key, origin: mine };
     popup.show();
-    setTimeout(() => { const f = document.activeElement; if (f && el.contains(f) && f.matches('[role="button"]')) f.blur(); }, 0);   // 첫 버튼에 초점 테두리가 생겨 선택된 것처럼 보이지 않게
+    setTimeout(() => { const f = document.activeElement; if (f && el.contains(f) && f.matches('[role="button"]')) f.blur(); }, 0);
+    // 마우스로 쓰는 화면에서는 첫 입력칸에 커서를 둔다(폰에서는 키보드가 화면을 가리므로 두지 않는다)
+    if (window.matchMedia?.('(hover: hover) and (pointer: fine)').matches) setTimeout(() => { const t = el.querySelector('textarea.ah-in:not([name="prompt"]), input.ah-in:not([type="file"])'); if (t && !t.value && sheet?.el === el) t.focus({ preventScroll: true }); }, 60);   // 첫 버튼에 초점 테두리가 생겨 선택된 것처럼 보이지 않게
     return el;
 }
 const SHEET_CLOSE = '<div role="button" tabindex="0" class="ah-opt ah-quiet" data-act="closeSheet">닫기</div>';
@@ -1262,6 +1264,18 @@ function refreshSheet() {
 }
 function val(name) { return sheet?.el.querySelector(`[name="${name}"]`)?.value?.trim() ?? ''; }
 function chipVals(name) { return [...(sheet?.el.querySelectorAll(`[data-group="${name}"] .ah-sel`) || [])].map(e => e.dataset.val); }
+const PICK_MAX = 8;
+/** 옷·물건을 고르는 칩 목록. 8개가 넘으면 고른 것과 최근에 넣은 것만 먼저 보이고, 종류로 거르거나 전부 펼칠 수 있다 */
+function pickHtml(group, items, sel = []) {
+    const lab = it => esc(it.name) + (it.image ? ' ●' : '');
+    const chip = (it, hide) => btn('chip', lab(it), `ah-chip ${sel.includes(it.id) ? 'ah-sel' : ''} ${hide ? 'ah-gone' : ''}`, `data-val="${esc(it.id)}" data-cat="${esc(it.category || '기타')}"`);
+    if (items.length <= PICK_MAX) return `<div class="ah-chips" data-group="${group}" data-multi="1">${items.map(it => chip(it, false)).join('')}</div>`;
+    const order = [...items].sort((a, b) => (sel.includes(b.id) - sel.includes(a.id)) || ((b.created_at || 0) - (a.created_at || 0)));
+    const shown = Math.max(PICK_MAX, sel.length);
+    const cats = [...new Set(items.map(it => it.category || '기타'))];
+    return `<div class="ah-pick"><div class="ah-tchips ah-pickcats">${btn('pickCat', '최근', 'ah-link ah-sel', 'data-cat="*"')}${cats.map(c => btn('pickCat', `${esc(c)} ${items.filter(it => (it.category || '기타') === c).length}`, 'ah-link', `data-cat="${esc(c)}"`)).join('')}${btn('pickCat', `전부 ${items.length}`, 'ah-link', 'data-cat=""')}</div>
+        <div class="ah-chips" data-group="${group}" data-multi="1">${order.map((it, n) => chip(it, n >= shown)).join('')}</div></div>`;
+}
 function chipsHtml(group, opts, sel, multi = false) {
     return `<div class="ah-chips" data-group="${group}" ${multi ? 'data-multi="1"' : ''}>${opts.map(([v, label]) => btn('chip', esc(label), `ah-chip ${[].concat(sel).includes(v) ? 'ah-sel' : ''}`, `data-val="${esc(v)}"`)).join('')}</div>`;
 }
@@ -1278,10 +1292,10 @@ function refSheetHtml() {
 function itemFormHtml(coll, it = null) {
     const def = COLLS[coll];
     return `<h3>${it ? '고치기' : def.add}</h3>
-        <label>이름<input class="ah-in" name="name" value="${esc(it?.name)}" placeholder="무엇인가요"></label>
+        <label>이름<input class="ah-in" name="name" value="${esc(it?.name)}"></label>
         <span class="ah-lbl">종류</span>${chipsHtml('category', def.cats.map(c => [c, c]), it?.category || def.cats[0])}
-        ${coll === 'room' ? `<label>놓는 자리<input class="ah-in" name="spot" value="${esc(it?.spot)}" placeholder="침대 옆, 벽, 창가 등"></label>` : ''}
-        <label>메모<textarea class="ah-in" name="note" rows="2" placeholder="색, 모양, 사연">${esc(it?.note)}</textarea></label>
+        ${coll === 'room' ? `<label>놓는 자리<input class="ah-in" name="spot" value="${esc(it?.spot)}"></label>` : ''}
+        <label>메모<textarea class="ah-in" name="note" rows="2">${esc(it?.note)}</textarea></label>
         ${it ? '' : `<div class="ah-row">${btn('formPhoto', `${icon('fa-image')} 사진 붙이기`, 'ah-pill')}<span class="ah-dim" data-photo-state>사진 없음</span></div>`}
         ${btn(it ? 'saveItemEdit' : 'saveItem', it ? '저장' : '넣기', 'ah-yes ah-wide', `data-coll="${coll}" data-id="${it?.id || ''}"`)}`;
 }
@@ -1305,7 +1319,7 @@ function itemSheetHtml(h, id) {
 }
 function mealFormHtml() {
     return `<h3>밥</h3>
-        <label>무슨 밥<textarea class="ah-in" name="text" rows="2" placeholder="오늘 먹은 것"></textarea></label>
+        <label>무슨 밥<textarea class="ah-in" name="text" rows="2"></textarea></label>
         <div class="ah-row">${btn('formPhoto', `${icon('fa-image')} 사진 붙이기`, 'ah-pill')}<span class="ah-dim" data-photo-state>사진 없음</span></div>
         <span class="ah-lbl">어떻게</span>${chipsHtml('together', [['0', '혼자'], ['1', '같이 먹었다']], '0')}
         ${btn('saveMeal', '남기기', 'ah-yes ah-wide')}`;
@@ -1315,13 +1329,13 @@ function outfitFormHtml(h) {
     const items = h.wardrobe.filter(here);
     const title = `${esc(subj().name)}의 오늘 차림`;
     if (!items.length) return `<h3>${title}</h3><div class="ah-empty">옷장이 비어 있어요.<br>먼저 옷을 넣어 주세요.</div>`;
-    return `<h3>${title}</h3>${chipsHtml('items', items.map(it => [it.id, it.name]), o?.item_ids || [], true)}
-        <label>메모<input class="ah-in" name="note" value="${esc(o?.note)}" placeholder="소매를 걷었다 등"></label>
+    return `<h3>${title}</h3>${pickHtml('items', items, o?.item_ids || [])}
+        <label>메모<input class="ah-in" name="note" value="${esc(o?.note)}"></label>
         ${btn('saveOutfit', '이 차림으로', 'ah-yes ah-wide')}`;
 }
 function dateFormHtml() {
     return `<h3>기념일</h3><label>날짜<input class="ah-in" type="date" name="date" value="${st.tab === 'diary' ? st.date : today()}"></label>
-        <label>이름<input class="ah-in" name="title" placeholder="처음 만난 날"></label>
+        <label>이름<input class="ah-in" name="title"></label>
         <span class="ah-lbl">반복</span>${chipsHtml('yearly', [['1', '해마다'], ['0', '이 날만']], '1')}
         ${btn('saveDate', '달력에 표시', 'ah-yes ah-wide')}`;
 }
@@ -1334,16 +1348,16 @@ function genFormHtml(h, kind, id) {
         const items = h.wardrobe.filter(here);
         if (!items.length) return '<h3>입은 모습 뽑기</h3><div class="ah-empty">옷장이 비어 있어요.<br>먼저 옷을 넣어 주세요.</div>';
         body = `<span class="ah-lbl">입힐 옷 (●는 사진이 있어서 참고로 보냄)</span>${chipsHtml('items', items.map(it => [it.id, it.name + (it.image ? ' ●' : '')]), todayOutfit(h)?.item_ids || [], true)}
-            <label>장면 (비워도 됨)<textarea class="ah-in" name="note" rows="2" placeholder="창가에 기대 서 있다"></textarea></label>`;
+            <label>장면 (비워도 됨)<textarea class="ah-in" name="note" rows="2"></textarea></label>`;
     } else if (kind === 'room') {
         body = `<div class="ah-dim">지금 방에 있는 것 ${h.room.filter(here).length}개만 그려요(사진 있는 것 ${h.room.filter(it => here(it) && it.image).length}개는 사진을 참고로 보냄). 구도: <b>${(VIEWS[h.settings.roomView] || VIEWS.wide)[0]}</b> · ${ROOM_SIZES[h.settings.roomSize]?.[0] || '가로'}${h.settings.roomKeep && latest(h, 'room') ? ' · 이전 방 그림을 이어 그림' : ''}</div>
             <div class="ah-row">${btn('pic', `${icon('fa-sliders')} 구도 바꾸기`, 'ah-pill')}</div>
-            <label>더할 말 (비워도 됨)<textarea class="ah-in" name="note" rows="2" placeholder="저녁, 스탠드만 켜져 있다"></textarea></label>`;
+            <label>더할 말 (비워도 됨)<textarea class="ah-in" name="note" rows="2"></textarea></label>`;
     } else if (kind === 'item') {
         body = `<div class="ah-dim">「${esc(findItem(h, id)?.it?.name)}」 하나만 그려서 이 물건의 사진으로 붙여요.${findItem(h, id)?.it?.image ? ' 지금 붙어 있는 사진을 참고로 보내요.' : ''}</div>
             <label>더할 말 (비워도 됨)<textarea class="ah-in" name="note" rows="2"></textarea></label>`;
     } else if (kind === 'edit') {
-        body = `<label>무엇을 바꿀까요<textarea class="ah-in" name="note" rows="2" placeholder="나머지는 그대로 두고 바꿀 것만"></textarea></label>`;
+        body = `<label>무엇을 바꿀까요<textarea class="ah-in" name="note" rows="2"></textarea></label>`;
     } else {
         const pre = st.genPreset || {};
         const cast0 = pre.cast || st.who;
@@ -1352,17 +1366,17 @@ function genFormHtml(h, kind, id) {
             const hh = peekHouse(k); const items = hh ? hh.wardrobe.filter(here) : [];
             const sel = hh ? (todayOutfit(hh)?.item_ids || []) : [];
             return `<div data-for="${k}" class="${inCast(k, cast0) ? '' : 'ah-gone'}"><span class="ah-lbl">${esc(whoName(k))}의 옷${sel.length ? ' (오늘 차림이 골라져 있어요)' : ''}</span>
-                ${items.length ? chipsHtml('wear_' + k, items.map(it => [it.id, it.name + (it.image ? ' ●' : '')]), sel, true) : '<div class="ah-dim">옷장이 비어 있어요. 시트에 적힌 차림으로 그려요.</div>'}</div>`;
+                ${items.length ? pickHtml('wear_' + k, items, sel) : '<div class="ah-dim">옷장이 비어 있어요. 시트에 적힌 차림으로 그려요.</div>'}</div>`;
         };
         const thingRows = ['char', 'user'].map(k => { const hh = peekHouse(k); return [k, hh ? [...hh.books, ...hh.room].filter(here) : []]; }).filter(r => r[1].length);
         const recent = [...h.meals].sort((a, b) => b.created_at - a.created_at).slice(0, 4);
         body = `<span class="ah-lbl">누가</span>${chipsHtml('cast', [['char', whoName('char')], ['user', whoName('user')], ['both', '둘 다'], ['none', '사람 없이']], cast0)}
             <div class="ah-dim">기준 사진: ${esc(whoName('char'))} ${faces(null, 'char').length}장 · ${esc(whoName('user'))} ${faces(null, 'user').length}장. 없는 쪽은 글 묘사로만 그려요.</div>
             ${wearRow('char')}${wearRow('user')}
-            <label>한 일 · 장면 (사람이 나오면 비워도 됨)<textarea class="ah-in" name="note" rows="3" placeholder="창가에서 차를 마신다">${esc(pre.note)}</textarea></label>
+            <label>한 일 · 장면 (사람이 나오면 비워도 됨)<textarea class="ah-in" name="note" rows="3">${esc(pre.note)}</textarea></label>
             ${recent.length ? `<div class="ah-tchips">${recent.map(m => btn('pickEntry', esc(clip(m.text, 16) || TYPES[typeOf(m)][0]), `ah-link ${pre.id === m.id ? 'ah-sel' : ''}`, `data-id="${m.id}" title="일기에 남긴 기록으로 채우기"`)).join('')}</div>` : ''}
             <div class="ah-dim ah-entrynote ${pre.id ? '' : 'ah-gone'}">일기에 남긴 기록으로 그려요. 붙인 사진이 있으면 ${refsOk() ? '참고로 같이 보내고' : '이 API로는 보내지 못하고'}, 뽑은 사진은 그 기록에 붙어요.</div>
-            ${thingRows.map(([k, list]) => `<span class="ah-lbl">${esc(whoName(k))}의 물건·가구 (●는 사진을 참고로 보냄)</span>${chipsHtml('items', list.map(it => [it.id, it.name + (it.image ? ' ●' : '')]), [], true)}`).join('')}
+            ${thingRows.map(([k, list]) => `<span class="ah-lbl">${esc(whoName(k))}의 물건·가구 (●는 사진을 참고로 보냄)</span>${pickHtml('items', list, [])}`).join('')}
             <span class="ah-lbl">어디서</span>${chipsHtml('place', [['', '적은 대로'], ['char', `${whoName('char')}의 집`], ['user', `${whoName('user')}의 집`]], '')}
             <span class="ah-lbl">모양</span>${chipsHtml('size', Object.entries(FREE_SIZES).map(([k, v]) => [k, v[0]]), cast0 === 'both' ? '1024x1024' : '1024x1536')}
             ${chipsHtml('frame', [['', '구도는 알아서'], ['full', '전신 (옷이 다 보이게)']], pre.frame || '')}`;
@@ -1398,8 +1412,8 @@ function shotSheetHtml(h, id) {
     return `<img class="ah-full" src="${src(e.file)}" alt="">
         <span class="ah-lbl">누구 사진</span>${`<div class="ah-chips">${['char', 'user', 'both'].map(k => btn('shotWho', esc(whoName(k)), `ah-chip ${whoOf(e) === k ? 'ah-sel' : ''}`, `data-id="${id}" data-val="${k}"`)).join('')}</div>`}
         <label>제목<input class="ah-in" name="caption" data-shot="${id}" value="${esc(e.caption)}"></label>
-        <label>태그 (쉼표로 구분)<input class="ah-in" data-shottags="${id}" value="${esc(tagsOf(h, e).join(', '))}" placeholder="누가, 무엇이, 어디서"></label>
-        <label>무슨 사진인지 (AI가 읽는 설명)<textarea class="ah-in" rows="2" data-shotdesc="${id}" placeholder="예: 창가 소파에서 책 읽는 모습">${esc(e.desc)}</textarea></label>
+        <label>태그 (쉼표로 구분)<input class="ah-in" data-shottags="${id}" value="${esc(tagsOf(h, e).join(', '))}"></label>
+        <label>무슨 사진인지 (AI가 읽는 설명)<textarea class="ah-in" rows="2" data-shotdesc="${id}">${esc(e.desc)}</textarea></label>
         <div class="ah-dim">${KINDS[e.kind] || ''} · ${dayOf(e.created_at)}</div>
         <div class="ah-row ah-wrap">
             ${btn('fav', `${icon('fa-star')} ${e.favorite ? '즐겨찾기 빼기' : '즐겨찾기'}`, `ah-pill ${e.favorite ? 'ah-sel' : ''}`, `data-id="${id}"`)}
@@ -1424,6 +1438,13 @@ async function act(name, el, fromSheet = false) {
     const h = house(); const ch = subj();
     if (name === 'backSheet') return backSheet();
     if (!goingBack) curAct = OPENERS.has(name) ? { name, data: { ...d }, fromSheet } : null;
+    if (name === 'pickCat') {                            // 종류로 거르기: 고른 것은 늘 보인다
+        const w = el.closest('.ah-pick'); const cat = d.cat;
+        const chips = [...w.querySelectorAll('.ah-chip')];
+        chips.forEach((c, n) => c.classList.toggle('ah-gone', !(c.classList.contains('ah-sel') || (cat === '*' ? n < PICK_MAX : cat === '' || c.dataset.cat === cat))));
+        w.querySelectorAll('[data-act="pickCat"]').forEach(x => x.classList.toggle('ah-sel', x === el));
+        return;
+    }
     if (name === 'chip') {
         const g = el.parentElement;
         if (g.dataset.multi) el.classList.toggle('ah-sel');
@@ -1505,7 +1526,7 @@ async function act(name, el, fromSheet = false) {
             <div role="button" tabindex="0" class="ah-qa-b ah-qwide" data-act="addItem" data-coll="books"><b>물건</b><span>책, 잡화, 소지품</span></div></div>`); return;
         case 'memoToday': st.date = today(); // 그대로 메모 시트를 연다
         // falls through
-        case 'memo': { const rec = h.days.find(x => x.date === st.date) || {}; openSheet(`<h3>${dateLabel(st.date)} 메모</h3>${rec.char ? `<div class="ah-reply"><b>${esc(ch.name)}</b>${esc(rec.char)}</div>` : ''}<textarea class="ah-in" name="memo" rows="3" placeholder="그날 한 줄">${esc(rec.note)}</textarea><div class="ah-rowbtn">${ch.isUser ? '' : btn('dayLine', `${esc(ch.name)}의 한 줄 ${rec.char ? '다시 ' : ''}받기`, 'ah-no')}${btn('saveMemo', '저장', 'ah-yes')}</div>`); return; }
+        case 'memo': { const rec = h.days.find(x => x.date === st.date) || {}; openSheet(`<h3>${dateLabel(st.date)} 메모</h3>${rec.char ? `<div class="ah-reply"><b>${esc(ch.name)}</b>${esc(rec.char)}</div>` : ''}<textarea class="ah-in" name="memo" rows="3">${esc(rec.note)}</textarea><div class="ah-rowbtn">${ch.isUser ? '' : btn('dayLine', `${esc(ch.name)}의 한 줄 ${rec.char ? '다시 ' : ''}받기`, 'ah-no')}${btn('saveMemo', '저장', 'ah-yes')}</div>`); return; }
         case 'saveMemo': { const rec = dayRec(h, st.date); rec.note = clip(val('memo'), 1000); if (!rec.note && !rec.char) h.days = h.days.filter(x => x !== rec); save(); closeSheet(); break; }
         case 'house': closeSheet(); st.tab = 'set'; st.page = null; toTop(); break;
         case 'pic': closeSheet(); st.tab = 'set'; st.page = null; render(); $root.find('#ah_sec_room')[0]?.scrollIntoView({ block: 'start' }); return;

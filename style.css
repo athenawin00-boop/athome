@@ -352,3 +352,12 @@ body[data-ah-theme="dark"] .ah-root, body[data-ah-theme="dark"] .popup:has(.ah-r
 .ah-root .ah-face.ah-noface { border: 1.5px dashed var(--ink3); }
 @media (max-width: 380px) { .ah-root .ah-onhero2 .ah-whob:not(.ah-sel) { padding-right: 3px; } .ah-root .ah-onhero2 .ah-whob:not(.ah-sel) .ah-wn { display: none; } .ah-root .ah-onhero2 .ah-wn { max-width: 70px; } }
 #athome .ah-fab i { font-size: 21px; }
+.ah-root .ah-pick { display: flex; flex-direction: column; gap: 8px; }
+.ah-root .ah-pickcats { flex: none; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; padding-bottom: 2px; }
+.ah-root .ah-pickcats::-webkit-scrollbar { display: none; }
+.ah-root .ah-pickcats .ah-btn { flex: none; }
+/* 긴 창에서 라벨이 눌려 사라지지 않게 */
+.ah-root.ah-sheet > * { flex-shrink: 0; }
+.ah-root.ah-sheet [data-for] { display: flex; flex-direction: column; gap: 8px; }
+.ah-root.ah-sheet [data-for].ah-gone { display: none !important; }
+.ah-root.ah-sheet [data-for] > .ah-lbl { display: block; font-size: 12px; letter-spacing: .04em; color: var(--ink2); margin: 14px 6px 0; }
