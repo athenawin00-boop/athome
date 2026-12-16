@@ -2,7 +2,7 @@
  * 게임이 아니다: 게이지·레벨·알림·재촉이 없다. 그림은 "뽑기"를 누를 때만 만든다. */
 
 const MODULE = 'at_home';
-const VERSION = '0.12.1';
+const VERSION = '0.12.2';
 const PROMPT_KEY = 'at_home_state';
 const MAX_JOBS = 2;
 const ctx = () => SillyTavern.getContext();
@@ -60,7 +60,7 @@ const FIXED_DEFAULTS = {
     quality: 'High quality and finely detailed, with coherent lighting and a clean composition. No text, no captions, no watermark, no interface elements.',
     outfit: 'Full-body portrait of a single person, the whole figure from head to shoes inside the frame, eye-level camera, vertical composition.',
     item: 'A single object centered on a plain neutral background, product-shot framing, soft even light.',
-    face: 'ID-photo framing of one person: head and shoulders, facing the camera straight on, calm composed expression, plain pure white background, soft flattering beauty lighting, sharp focus on the face. Idealized, larger-than-life beauty, the kind seen on a top model, idol or leading actor rather than on an ordinary person: perfectly balanced and symmetrical features, refined jawline, captivating eyes, flawless luminous skin, perfectly styled hair. Polished like a retouched magazine cover or beauty campaign. Never an average, plain or everyday-looking face; no blemishes, pores, eye bags, wrinkles or tired look unless the character sheet says so.',
+    face: 'ID-photo framing of one person: head and shoulders, facing the camera straight on, calm composed expression, plain pure white background, soft flattering beauty lighting, sharp focus on the face. Breathtaking, impossibly perfect beauty, far beyond any real person: the single most gorgeous face imaginable for this character, the level of a legendary idol visual, a world-famous leading actor or a supermodel at their peak, pushed further toward fantasy. Small sculpted face, flawless symmetry, sharp clean jawline, high straight nose bridge, large clear deep-set captivating eyes with long lashes, well-shaped brows, full well-defined lips, porcelain-smooth glowing skin, lustrous perfectly styled hair. If the character is a man, make him devastatingly handsome; if a woman, stunningly beautiful; otherwise strikingly, ethereally beautiful. Heavily polished like a luxury beauty campaign or a flawless high-end character render. Beauty takes priority over realism: when in doubt, make the face prettier, more refined and more idealized. Never an average, plain, rough or everyday-looking face; no blemishes, pores, eye bags, wrinkles, sagging, dull skin or tired look unless the character sheet says so.',
 };
 const OLD_QUALITY = 'High quality, detailed illustration with coherent lighting and a clean composition. No text, no captions, no watermark, no interface elements.';   // v0.4까지의 기본값(그림체가 섞여 있었다). 그대로 쓰던 사람만 새 기본값으로 바꾼다
 // 그림체: 자동(셋 중 하나) 또는 수동(직접 적기)
@@ -98,7 +98,8 @@ const COLLS = {
 // 일기에 남기는 '한 일'의 종류
 const TYPES = { meal: ['먹은 것', 'a meal'], date: ['데이트', 'a date'], shop: ['쇼핑', 'shopping'], out: ['외출', 'an outing'], home: ['집에서', 'time at home'], etc: ['일상', 'something ordinary'] };
 function typeOf(m) { return m.type in TYPES ? m.type : 'meal'; }   // 종류가 생기기 전의 기록은 먹은 것이었다
-const OLD_FACE = 'Passport-style ID photo of one person: head and shoulders, facing the camera straight on, calm neutral expression, plain pure white background, soft even frontal light, sharp focus on the face. Strikingly good-looking: a genuinely beautiful, well-proportioned, attractive face with clear healthy skin, believable rather than artificial.';
+const OLD_FACES = ['Passport-style ID photo of one person: head and shoulders, facing the camera straight on, calm neutral expression, plain pure white background, soft even frontal light, sharp focus on the face. Strikingly good-looking: a genuinely beautiful, well-proportioned, attractive face with clear healthy skin, believable rather than artificial.',
+    'ID-photo framing of one person: head and shoulders, facing the camera straight on, calm composed expression, plain pure white background, soft flattering beauty lighting, sharp focus on the face. Idealized, larger-than-life beauty, the kind seen on a top model, idol or leading actor rather than on an ordinary person: perfectly balanced and symmetrical features, refined jawline, captivating eyes, flawless luminous skin, perfectly styled hair. Polished like a retouched magazine cover or beauty campaign. Never an average, plain or everyday-looking face; no blemishes, pores, eye bags, wrinkles or tired look unless the character sheet says so.'];
 const KINDS = { outfit: '입은 모습', room: '방', item: '물건', free: '자유', upload: '올린 사진' };
 const SIZES = { outfit: ['1024x1536', '2:3'], room: ['1536x1024', '3:2'], item: ['1024x1024', '1:1'], free: ['1024x1024', '1:1'] };
 const FREE_SIZES = { '1024x1024': ['정사각', '1:1'], '1024x1536': ['세로', '2:3'], '1536x1024': ['가로', '3:2'] };
@@ -135,7 +136,7 @@ function loadSettings() {
     for (const k of Object.keys(DEFAULTS)) if (S[k] === undefined) S[k] = structuredClone(DEFAULTS[k]);
     for (const k of Object.keys(FIXED_DEFAULTS)) if (S.fixed[k] === undefined) S.fixed[k] = FIXED_DEFAULTS[k];
     if (S.fixed.quality === OLD_QUALITY) S.fixed.quality = FIXED_DEFAULTS.quality;
-    if (S.fixed.face === OLD_FACE) S.fixed.face = FIXED_DEFAULTS.face;   // 고치지 않은 예전 기본값만 새 기본값으로
+    if (OLD_FACES.includes(S.fixed.face)) S.fixed.face = FIXED_DEFAULTS.face;   // 고치지 않은 예전 기본값만 새 기본값으로
     if (!S.styleMoved) { S.styleMoved = true; if (S.styleMode === 'semi') S.styleMode = 'natural'; }   // 기본 그림체가 생기기 전의 기본값(반실사)을 쓰던 경우만 옮긴다
     let no = Math.max(0, ...S.archive.map(a => a.no || 0));
     for (const a of S.archive) {   // v0.8까지의 보관(집 하나)을 저장 칸 모양으로
@@ -586,7 +587,7 @@ function buildJob(h, o) {
         size = '1024x1024'; aspect = '1:1';
         fixed = [S.fixed.face];
         body = join([`${name}${look ? ', ' + look : ''}`]);
-        task = `Describe only how {{char}} looks for an ID photo, faithful to the character sheet${look ? ` and to this note: ${look}` : ''}: apparent age, face shape, eyes, brows, nose, lips, skin tone, hair colour and style, any marks or tattoos visible on the face or neck, and what little clothing shows at the collar. Describe {{char}} as exceptionally, almost unrealistically good-looking (model, idol or leading-actor level) while keeping every trait the sheet gives; never describe ordinary, plain or flawed features the sheet does not state. No background, no pose, no story.`;
+        task = `Describe only how {{char}} looks for an ID photo, faithful to the character sheet${look ? ` and to this note: ${look}` : ''}: apparent age, face shape, eyes, brows, nose, lips, skin tone, hair colour and style, any marks or tattoos visible on the face or neck, and what little clothing shows at the collar. Describe {{char}} as breathtakingly, unrealistically gorgeous, the most beautiful or handsome version of this character that could exist (beyond top idol, leading-actor or supermodel level), and spend most of the description on what makes the face so striking, while keeping every trait the sheet gives; never describe ordinary, plain or flawed features the sheet does not state. No background, no pose, no story.`;
         caption = `${name} 기준 얼굴`;
         tagNames = [name, '얼굴'];
     } else if (kind === 'outfit') {
@@ -684,7 +685,7 @@ function buildJob(h, o) {
         aspect = FREE_SIZES[size][1];
     }
     if (ch?.isUser && task && kind !== 'free') task = task.replaceAll('{{char}}', '{{user}}') + ' The subject and owner of this home is {{user}}: take looks and taste from <user_persona>, not from the character sheet.';
-    let fixedText = join([...fixed, S.fixed.quality, kind === 'face' && S.styleMode === 'natural' ? 'High-end beauty editorial studio portrait, professionally retouched, glamorous and idealized rather than documentary realism' : style]);
+    let fixedText = join([...fixed, S.fixed.quality, kind === 'face' && S.styleMode === 'natural' ? 'Ultra-glamorous beauty campaign portrait, heavily retouched to flawless perfection, idealized far beyond documentary realism' : style]);
     let tail = '', wrap = '';
     if (natural && peopleN) {                           // 기본 그림체의 인물 그림: 숨긴 문장으로 앞뒤를 감싼다
         fixedText = [TOKENS.a, faceRefs ? TOKENS.b : '', join([...fixed, h.settings.style])].filter(Boolean).join(' ');
@@ -692,7 +693,7 @@ function buildJob(h, o) {
     }
     if (S.styleMode === 'manual' && SLOT.test(S.styleManual) && !nai) wrap = S.styleManual;   // 직접 쓴 틀에 {{묘사}} 자리가 있으면 거기에 끼운다
     if (nai) {                                          // NovelAI: 문장 대신 태그
-        const frame = kind === 'face' ? 'solo, portrait, upper body, looking at viewer, straight-on, white background, simple background, extremely beautiful, perfect face, flawless skin, idol, model, detailed beautiful eyes' : kind === 'outfit' ? 'solo, full body, standing' : kind === 'room' ? `no humans, scenery, indoors, interior, ${{ wide: 'wide shot', corner: 'from above, high angle', iso: 'isometric, diorama', top: 'from above, top-down', front: 'straight-on, flat composition', window: 'window, backlighting' }[h.settings.roomView] || 'wide shot'}` : kind === 'item' ? 'no humans, still life, simple background, object focus' : (peopleN === 2 ? '2people' : peopleN === 1 ? 'solo' : 'no humans') + (fullBody ? ', full body' : '');
+        const frame = kind === 'face' ? 'solo, portrait, upper body, looking at viewer, straight-on, white background, simple background, extremely beautiful, gorgeous, perfect face, flawless skin, idol, supermodel, detailed beautiful eyes, long eyelashes, sharp jawline, glowing skin, masterpiece portrait' : kind === 'outfit' ? 'solo, full body, standing' : kind === 'room' ? `no humans, scenery, indoors, interior, ${{ wide: 'wide shot', corner: 'from above, high angle', iso: 'isometric, diorama', top: 'from above, top-down', front: 'straight-on, flat composition', window: 'window, backlighting' }[h.settings.roomView] || 'wide shot'}` : kind === 'item' ? 'no humans, still life, simple background, object focus' : (peopleN === 2 ? '2people' : peopleN === 1 ? 'solo' : 'no humans') + (fullBody ? ', full body' : '');
         fixedText = [frame, kind === 'room' ? h.settings.roomNote : '', S.naiQuality, S.styleMode === 'manual' ? S.styleManual : '', h.settings.style].filter(Boolean).join(', ');
         if (task) task += ' Write the answer as comma-separated Danbooru-style tags in lowercase English (appearance, clothing, pose, setting, lighting), not sentences; at most 60 tags.';
         body = body.replace(/\. /g, ', ').replace(/\.$/, '');
@@ -1804,6 +1805,24 @@ async function open() {
     maybeSeed();
     mainPopup = new c.Popup($root, c.POPUP_TYPE.TEXT, '', { wide: true, large: true, okButton: false, cancelButton: false, allowVerticalScrolling: false });
     mainPopup.show();
+    const dlg = mainPopup.dlg, pop = mainPopup;
+    if (dlg && !dlg.dataset.ahOut) {
+        dlg.dataset.ahOut = '1';
+        dlg.addEventListener('click', e => {
+            if (e.target !== dlg) return;                // 창 안을 누른 것
+            const r = dlg.getBoundingClientRect();
+            if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) return;
+            const { clientX: x, clientY: y } = e;
+            pop.complete(ctx().POPUP_RESULT.AFFIRMATIVE);
+            let n = 0;
+            const t = setInterval(() => {                // 닫히는 동작이 끝나면 아래에 있던 것을 누른다
+                if (dlg.open && ++n < 40) return;
+                clearInterval(t);
+                const under = document.elementFromPoint(x, y);
+                if (under && under !== document.body && under !== document.documentElement) under.click();
+            }, 25);
+        });
+    }
 }
 
 /* ───────── 확장 탭 설정 ───────── */
