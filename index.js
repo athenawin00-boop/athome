@@ -2,7 +2,7 @@
  * 게임이 아니다: 게이지·레벨·알림·재촉이 없다. 그림은 "뽑기"를 누를 때만 만든다. */
 
 const MODULE = 'at_home';
-const VERSION = '0.2.1';
+const VERSION = '0.3.0';
 const PROMPT_KEY = 'at_home_state';
 const MAX_JOBS = 2;
 const ctx = () => SillyTavern.getContext();
@@ -21,6 +21,9 @@ const DEFAULTS = {
     geminiKey: '',
     geminiModel: 'gemini-3.1-flash-image',
     theme: 'auto',
+    writer: true,
+    writerChat: true,
+    fixed: {},
     openaiModels: [],
     geminiModels: [],
     houses: {},
@@ -31,6 +34,21 @@ const MODELS = {
     openai: [['gpt-image-2.6-flare', 'GPT Image 2.6 Flare (빠름)'], ['gpt-image-2.6-sunburst', 'GPT Image 2.6 Sunburst (정밀)'], ['gpt-image-2.5-flare', 'GPT Image 2.5 Flare'], ['gpt-image-2.5-sunburst', 'GPT Image 2.5 Sunburst'], ['gpt-image-2', 'GPT Image 2']],
     gemini: [['gemini-3.1-flash-image', 'Nano Banana 2'], ['gemini-3.1-flash-lite-image', 'Nano Banana 2 Lite (싸고 빠름)'], ['gemini-3-pro-image', 'Nano Banana Pro'], ['gemini-2.5-flash-image', 'Nano Banana (예전 모델)']],
 };
+// 고정 프롬프트: 시점과 화질은 여기서 정하고, 상황·묘사·배경은 모델이 써서 뒤에 붙인다
+const FIXED_DEFAULTS = {
+    quality: 'High quality, detailed illustration with coherent lighting and a clean composition. No text, no captions, no watermark, no interface elements.',
+    outfit: 'Full-body portrait of a single person, the whole figure from head to shoes inside the frame, eye-level camera, vertical composition.',
+    item: 'A single object centered on a plain neutral background, product-shot framing, soft even light.',
+};
+const VIEWS = {
+    wide: ['입구에서 넓게', 'Wide-angle interior shot from eye level, standing at the entrance and looking in, the whole room visible.'],
+    corner: ['위쪽 모서리에서', 'Interior seen from an upper corner of the room, three-quarter high angle, two walls and the floor visible.'],
+    iso: ['미니어처처럼(등각)', 'Isometric cutaway view of the room like a diorama, seen from 45 degrees above with the two near walls removed, the whole floor visible.'],
+    top: ['위에서 내려다보기', 'Top-down bird\'s-eye view of the room, every piece of furniture visible from directly above.'],
+    front: ['한쪽 벽 정면', 'Straight-on front view of one wall of the room, flat level framing like a stage set.'],
+    window: ['창 쪽을 바라보기', 'Interior shot from the back of the room facing the window, light coming in through it.'],
+};
+const ROOM_SIZES = { '1536x1024': ['가로', '3:2'], '1024x1536': ['세로', '2:3'], '1024x1024': ['정사각', '1:1'] };
 const COLLS = {
     room: { title: '방', icon: 'fa-couch', add: '방에 들이기', cats: ['가구', '가전', '소품', '주방', '기타'], en: 'Room' },
     wardrobe: { title: '옷장', icon: 'fa-shirt', add: '옷 넣어 주기', cats: ['겉옷', '상의', '하의', '신발', '기타'], en: 'Wardrobe' },
@@ -70,9 +88,10 @@ function loadSettings() {
     if (!es[MODULE]) es[MODULE] = {};
     S = es[MODULE];
     for (const k of Object.keys(DEFAULTS)) if (S[k] === undefined) S[k] = structuredClone(DEFAULTS[k]);
+    for (const k of Object.keys(FIXED_DEFAULTS)) if (S.fixed[k] === undefined) S.fixed[k] = FIXED_DEFAULTS[k];
 }
 function newHouse() {
-    return { room: [], wardrobe: [], books: [], meals: [], album: [], outfits: [], dates: [], days: [], settings: { look: '', style: '', place: '' } };
+    return { room: [], wardrobe: [], books: [], meals: [], album: [], outfits: [], dates: [], days: [], settings: { look: '', style: '', place: '', roomView: 'wide', roomSize: '1536x1024', roomKeep: true, roomNote: '' } };
 }
 function curChar() {
     const c = ctx();
@@ -181,19 +200,19 @@ async function callModel(sys, prompt, max) {
     }
     return await c.generateRaw({ systemPrompt: sys, prompt, responseLength: max, trimNames: false });
 }
-function cleanLine(text, name) {
+function cleanLine(text, name, max = 400) {
     let t = String(text ?? '').replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/<think>[\s\S]*$/i, '').trim();
     t = t.replace(/^```[a-z]*\n?|```$/g, '').trim();
     if (name && t.toLowerCase().startsWith(name.toLowerCase() + ':')) t = t.slice(name.length + 1).trim();
     t = t.replace(/^["“'「]+|["”'」]+$/g, '').trim();
-    return clip(t, 400);
+    return clip(t, max);
 }
 async function sheetOfChar() {
     const c = ctx();
     try { await c.unshallowCharacter?.(c.characterId); } catch { /* 얕은 카드 그대로 */ }
     const f = c.getCharacterCardFields({ chid: c.characterId }) || {};
     return [
-        '<character_sheet>', clip(f.description, 6000), clip(f.personality, 1500), '</character_sheet>',
+        '<character_sheet>', clip(f.description, 6000), clip(f.personality, 1500), f.scenario ? `Scenario: ${clip(f.scenario, 1500)}` : '', '</character_sheet>',
         f.persona ? `<user_persona>\n${clip(f.persona, 2000)}\n</user_persona>` : '',
     ].filter(Boolean).join('\n');
 }
@@ -292,40 +311,44 @@ function buildJob(h, o) {
     const name = ch?.name || 'the character';
     const { look, style, place } = h.settings;
     const fc = faces(h);
-    const who = () => fc.length ? `the person in the attached reference photo${fc.length > 1 ? 's' : ''} (${name}${look ? ': ' + look : ''})` : `${name}${look ? ', ' + look : ''}`;
     const note = clip(o.note, 500);
-    let parts = [], refs = [], ids = [], caption = '', kind = o.kind, size = SIZES[kind]?.[0], aspect = SIZES[kind]?.[1];
+    const sentence = x => /[.!?。]$/.test(x) ? x : x + '.';
+    const join = list => list.filter(Boolean).map(x => sentence(String(x).trim())).join(' ');
+    const faceLine = fc.length ? `The person is the one in the attached reference photo${fc.length > 1 ? 's' : ''}; keep the face and build identical` : '';
+    let kind = o.kind, fixed = [], body = '', task = '', refs = [], ids = [], caption = '', size = SIZES[kind]?.[0], aspect = SIZES[kind]?.[1];
     if (kind === 'outfit') {
         const items = h.wardrobe.filter(it => (o.item_ids || []).includes(it.id) && here(it));
         if (!items.length) throw new Error('입힐 옷을 하나 이상 골라 주세요');
         ids = items.map(it => it.id);
         const clothes = items.map(it => it.image).filter(Boolean).slice(0, 6);
         refs = [...fc, ...clothes];
-        parts.push(`Full-body portrait of ${who()}.`);
-        if (fc.length) parts.push('Keep the face and build identical to the reference photo.');
-        parts.push(`Wearing: ${items.map(describe).join(', ')}.`);
-        if (clothes.length) parts.push('Dress them in exactly the clothes shown in the attached clothing photos.');
-        parts.push(note || `Standing relaxed at home${place ? ` (${place})` : ''}.`);
+        fixed = [S.fixed.outfit, faceLine, clothes.length ? 'Dress them in exactly the clothes shown in the attached clothing photos' : ''];
+        body = join([`${name}${look ? ', ' + look : ''}`, `Wearing: ${items.map(describe).join(', ')}`, note || `Standing relaxed at home${place ? ` (${place})` : ''}`]);
+        task = `Describe {{char}} as one person, with looks faithful to the character sheet${look ? ` and to this note from {{user}}: ${look}` : ''}. {{char}} wears exactly these clothes and nothing that contradicts them: ${items.map(describe).join(', ')}. ${note ? `Scene asked for: ${note}` : 'Choose a natural in-character pose, expression and spot at home.'}`;
         caption = items.map(it => it.name).join(', ');
     } else if (kind === 'room') {
         const items = h.room.filter(here);
         ids = items.map(it => it.id);
-        const prev = latest(h, 'room');
+        const prev = h.settings.roomKeep ? latest(h, 'room') : null;
         const things = items.map(it => it.image).filter(Boolean).slice(0, 5);
         refs = [...(prev ? [prev.file] : []), ...things];
-        parts.push(`Wide interior view of ${name}'s home${place ? ': ' + place : ''}. No people.`);
-        parts.push(items.length ? `In the room: ${items.map(describe).join('; ')}.` : 'The room is almost empty.');
-        if (prev) parts.push('The first attached image is the room so far: keep its layout, camera angle and mood, and only reflect what differs from the list.');
-        if (things.length) parts.push(`${prev ? 'The other attached photos show' : 'The attached photos show'} the actual objects in the room.`);
-        if (note) parts.push(note);
+        size = h.settings.roomSize in ROOM_SIZES ? h.settings.roomSize : '1536x1024';
+        aspect = ROOM_SIZES[size][1];
+        fixed = [(VIEWS[h.settings.roomView] || VIEWS.wide)[1], h.settings.roomNote, 'No people',
+            prev ? 'The first attached image is the room so far: keep its layout, camera angle and mood, and only reflect what differs from the description' : '',
+            things.length ? `${prev ? 'The other attached photos show' : 'The attached photos show'} the actual objects in the room` : ''];
+        const list = items.length ? `In the room: ${items.map(describe).join('; ')}` : 'The room is almost empty';
+        body = join([`Interior of ${name}'s home${place ? ': ' + place : ''}`, list, note]);
+        task = `Describe the interior of {{char}}'s home${place ? ` (${place})` : ''} with no people in it. ${items.length ? `It contains exactly these things, each at its stated spot, and no other notable furniture: ${items.map(describe).join('; ')}.` : 'It is almost empty.'} Describe materials, wear, colours, light and atmosphere so that it reads as this character's place.${note ? ` Also asked for: ${note}` : ''}`;
         caption = '방';
     } else if (kind === 'item') {
         const f = findItem(h, (o.item_ids || [])[0]);
         if (!f) throw new Error('어떤 물건인지 알 수 없어요');
         ids = [f.it.id];
-        if (f.coll === 'books') parts.push(`A single book titled "${f.it.name}"${f.it.author ? ` by ${f.it.author}` : ''}, lying alone on a simple plain background.`);
-        else parts.push(`A single object: ${f.it.name}${f.it.note ? ` (${f.it.note})` : ''}. Shown alone on a simple plain background. No text.`);
-        if (note) parts.push(note);
+        const what = f.coll === 'books' ? `a book titled "${f.it.name}"${f.it.author ? ` by ${f.it.author}` : ''}${f.it.note ? ` (${f.it.note})` : ''}` : `${f.it.name}${f.it.note ? ` (${f.it.note})` : ''}`;
+        fixed = [S.fixed.item];
+        body = join([`A single object: ${what}`, note]);
+        task = `Describe this single object as it would look sitting in {{char}}'s home, fitting the character's taste and circumstances: ${what}. Only the object itself, no people and no room.${note ? ` Also asked for: ${note}` : ''}`;
         caption = f.it.name;
     } else {
         kind = 'free';
@@ -337,15 +360,48 @@ function buildJob(h, o) {
             const sz = SIZES[base.kind] || [o.size in FREE_SIZES ? o.size : '1024x1024', FREE_SIZES[o.size]?.[1] || '1:1'];
             return { kind: bk, prompt: clip(o.prompt, 8000) || `Using the attached image as the base, keep everything else the same and change only this: ${note}`, refs: [base.file], size: sz[0], aspect: sz[1], caption: clip(base.caption, 60), item_ids: [...(base.item_ids || [])] };
         }
-        if (o.use_reference && fc.length) { refs = fc; parts.push(`The person in the scene is ${who()}. Keep the face and build identical to the reference photo.`); }
-        parts.push(note);
+        const withChar = !!o.use_reference;
+        if (withChar && fc.length) { refs = fc; fixed = [faceLine]; }
+        body = join([withChar && !fc.length ? `${name}${look ? ', ' + look : ''}` : '', note]);
+        task = `{{user}} asked for this picture: "${note}". Turn it into a concrete visual description${withChar ? ' with {{char}} in it, looks faithful to the character sheet' : ''}.`;
         caption = clip(note, 60);
         size = o.size in FREE_SIZES ? o.size : '1024x1024';
         aspect = FREE_SIZES[size][1];
     }
-    if (style) parts.push(style);
-    const prompt = clip(o.prompt, 8000) || parts.filter(Boolean).map(x => /[.!?。]$/.test(x) ? x : x + '.').join(' ');
-    return { kind, prompt, refs, size, aspect, caption, item_ids: ids };
+    const fixedText = join([...fixed, S.fixed.quality, style]);
+    return { kind, fixed: fixedText, body, task, prompt: clip(o.prompt, 8000) || null, refs, size, aspect, caption, item_ids: ids };
+}
+/** 고정 프롬프트(시점·화질) + 내용(모델이 쓴 것 또는 기본 문장) */
+function composePrompt(job, body) { return [job.fixed, body].filter(Boolean).join(' '); }
+/** 메인 모델(또는 고른 연결 프로필)이 캐릭터 시트·페르소나·집 상태를 읽고 내용 부분을 쓴다 */
+async function writeBody(h, job) {
+    const c = ctx();
+    const sys = [
+        'You write the descriptive part of a prompt for an image generation model.',
+        'Read the character sheet, the user persona, the home notes and the recent chat, then describe only what should be visible: the subject\'s looks, clothing, pose and expression, the setting, props, materials, light, mood.',
+        'Stay faithful to the character sheet for appearance and taste. Never contradict the listed items. Keep it tasteful and non-explicit.',
+        'The camera angle, framing, image quality and art style are fixed elsewhere: do not write about them.',
+        'Output only the description, in English, as one paragraph of at most 120 words. No preface, no quotation marks, no lists.',
+    ].join('\n');
+    const recent = S.writerChat ? (c.chat || []).filter(m => !m.is_system && m.mes).slice(-6).map(m => `${m.is_user ? '{{user}}' : '{{char}}'}: ${clip(String(m.mes).replace(/<[^>]+>/g, ' '), 600)}`).join('\n') : '';
+    const prompt = [
+        await sheetOfChar(),
+        `<home>\n${stateText(h, false)}${h.settings.look ? `\nLooks note from {{user}}: ${h.settings.look}` : ''}\n</home>`,
+        recent ? `<recent_chat>\n${recent}\n</recent_chat>` : '',
+        `<fixed_part_already_decided>\n${job.fixed}\n</fixed_part_already_decided>`,
+        `<request>\n${job.task}\n</request>`,
+    ].filter(Boolean).join('\n');
+    const out = cleanLine(await callModel(c.substituteParams(sys), c.substituteParams(prompt), 500), '', 1500);
+    if (!out) throw new Error('모델이 빈 답을 보냈어요');
+    return clip(out, 1500);
+}
+async function finalPrompt(h, job) {
+    if (job.prompt) return job.prompt;                 // 직접 고친 프롬프트나 고쳐 뽑기는 그대로
+    if (S.writer && job.task) {
+        try { return composePrompt(job, await writeBody(h, job)); }
+        catch (e) { console.warn('[At Home] 이미지 프롬프트 쓰기 실패', e); toast('warning', '모델이 프롬프트를 쓰지 못해서 기본 문장으로 뽑아요.'); }
+    }
+    return composePrompt(job, job.body);
 }
 async function apiError(r) {
     let msg = `HTTP ${r.status}`;
@@ -390,13 +446,13 @@ function startGenerate(o) {
     if (st.jobs.size >= MAX_JOBS) { toast('info', `한 번에 ${MAX_JOBS}장까지만 뽑아요. 조금 기다려 주세요.`); return false; }
     let job;
     try { job = buildJob(h, o); } catch (e) { toast('warning', e.message); return false; }
-    const entry = { id: newId(), created_at: Date.now(), file: null, kind: job.kind, source: 'generated', prompt: job.prompt, caption: job.caption, item_ids: job.item_ids, status: 'pending', error: null, reference: false, favorite: false };
+    const entry = { id: newId(), created_at: Date.now(), file: null, kind: job.kind, source: 'generated', prompt: job.prompt || '', caption: job.caption, item_ids: job.item_ids, status: 'pending', error: null, reference: false, favorite: false };
     h.album.push(entry);
     st.jobs.add(entry.id);
     save(); render();
     (async () => {
         let p = null, err = null;
-        try { const img = await callImageApi(job); p = await uploadB64(img.b64, img.format, entry.id); }
+        try { job.prompt = await finalPrompt(h, job); entry.prompt = job.prompt; const img = await callImageApi(job); p = await uploadB64(img.b64, img.format, entry.id); }
         catch (e) { err = clip(e?.message || String(e), 500); console.error('[At Home] 그림 뽑기 실패', e); }
         st.jobs.delete(entry.id);
         if (!h.album.includes(entry)) { if (p) { entry.file = null; dropFile(h, p); } return; }   // 기다리는 사이에 지움
@@ -483,7 +539,7 @@ function homeHtml(h, ch) {
     return `
     <div class="ah-hero ${roomPic ? '' : 'ah-bare'}">
         ${roomPic ? `<img src="${src(roomPic.file)}" alt="방 그림" role="button" data-act="shot" data-id="${roomPic.id}"><div class="ah-shade"></div>` : ''}
-        <div class="ah-tr">${btn('house', icon('fa-ellipsis'), 'ah-round', 'title="이 집 설정"')}</div>
+        <div class="ah-tr">${btn('pic', icon('fa-sliders'), 'ah-round', 'title="그림 설정 · 방 구도"')}${btn('house', icon('fa-ellipsis'), 'ah-round', 'title="이 집 설정"')}</div>
         <div class="ah-ht"><h1>${esc(ch.name)}의 집</h1><small>${roomPic ? shortDate(roomPic.created_at) + '에 뽑은 방' : '아직 방 그림이 없어요'}</small></div>
         ${btn('gen', roomPic ? '다시 뽑기' : '방 그림 뽑기', 'ah-pill ah-heroact', 'data-kind="room"')}
         ${roomBusy ? '<span class="ah-wait">뽑는 중…</span>' : ''}
@@ -644,6 +700,7 @@ function openSheet(html, key = null) {
     const popup = new c.Popup(el, c.POPUP_TYPE.TEXT, '', { okButton: false, cancelButton: false, allowVerticalScrolling: true, onClose: () => { if (sheet?.el === el) sheet = null; } });
     sheet = { el, popup, key };
     popup.show();
+    setTimeout(() => { const f = document.activeElement; if (f && el.contains(f) && f.matches('[role="button"]')) f.blur(); }, 0);   // 첫 버튼에 초점 테두리가 생겨 선택된 것처럼 보이지 않게
     return el;
 }
 const SHEET_CLOSE = '<div role="button" tabindex="0" class="ah-opt ah-quiet" data-act="closeSheet">닫기</div>';
@@ -741,7 +798,8 @@ function genFormHtml(h, kind, id) {
         body = `<span class="ah-lbl">입힐 옷</span>${chipsHtml('items', items.map(it => [it.id, it.name]), todayOutfit(h)?.item_ids || [], true)}
             <label>장면 (비워도 됨)<textarea class="ah-in" name="note" rows="2" placeholder="창가에 기대 서 있다"></textarea></label>`;
     } else if (kind === 'room') {
-        body = `<div class="ah-dim">지금 방에 있는 것 ${h.room.filter(here).length}개로 방 전체를 그려요.${latest(h, 'room') ? ' 이전 방 그림의 구도를 이어 갑니다.' : ''}</div>
+        body = `<div class="ah-dim">지금 방에 있는 것 ${h.room.filter(here).length}개로 방 전체를 그려요. 구도: <b>${(VIEWS[h.settings.roomView] || VIEWS.wide)[0]}</b> · ${ROOM_SIZES[h.settings.roomSize]?.[0] || '가로'}${h.settings.roomKeep && latest(h, 'room') ? ' · 이전 방 그림을 이어 그림' : ''}</div>
+            <div class="ah-row">${btn('pic', `${icon('fa-sliders')} 구도 바꾸기`, 'ah-pill')}</div>
             <label>더할 말 (비워도 됨)<textarea class="ah-in" name="note" rows="2" placeholder="저녁, 스탠드만 켜져 있다"></textarea></label>`;
     } else if (kind === 'item') {
         body = `<div class="ah-dim">「${esc(findItem(h, id)?.it?.name)}」 하나만 그려서 이 물건의 사진으로 붙여요.</div>
@@ -756,8 +814,8 @@ function genFormHtml(h, kind, id) {
     const titles = { outfit: '입은 모습 뽑기', room: '방 그림 뽑기', item: '물건 그림 뽑기', edit: '고쳐 뽑기', free: '그림 뽑기' };
     return `<h3>${titles[kind]}</h3>${body}
         ${kind !== 'item' && kind !== 'room' && kind !== 'edit' && !fc ? '<div class="ah-dim">앨범에서 사진을 "기준 사진"으로 정해 두면 얼굴을 맞춰 그려요.</div>' : ''}
-        <details class="ah-past"><summary data-act="dry" data-kind="${kind}" data-id="${id || ''}">프롬프트 보기 · 고치기</summary><textarea class="ah-in" name="prompt" rows="6" placeholder="위 내용으로 자동으로 만들어져요. 여기에 직접 적으면 그대로 보냅니다."></textarea></details>
-        <div class="ah-dim">${esc(provider)} · 누를 때마다 API 요금이 나가요.${hasKey ? '' : ' <b>API 키가 아직 없어요 (확장 탭 &gt; At Home).</b>'}</div>
+        <details class="ah-past"><summary data-act="dry" data-kind="${kind}" data-id="${id || ''}">프롬프트 보기 · 고치기</summary><textarea class="ah-in" name="prompt" rows="6" placeholder="열면 지금 내용으로 프롬프트를 만들어 보여 줘요. 여기 적힌 글은 그대로 보냅니다."></textarea></details>
+        <div class="ah-dim">${S.writer && kind !== 'edit' ? '고정 프롬프트(시점·화질) 뒤에, 모델이 캐릭터 시트를 읽고 쓴 묘사를 붙여서 보내요. ' : ''}${esc(provider)} · 누를 때마다 API 요금이 나가요.${hasKey ? '' : ' <b>API 키가 아직 없어요 (확장 탭 &gt; At Home).</b>'}</div>
         ${btn('runGen', `${icon('fa-wand-magic-sparkles')} 뽑기`, 'ah-yes ah-wide', `data-kind="${kind}" data-id="${id || ''}"`)}`;
 }
 function shotSheetHtml(h, id) {
@@ -775,6 +833,23 @@ function shotSheetHtml(h, id) {
             ${btn('delShot', `${icon('fa-trash')} 지우기`, 'ah-pill', `data-id="${id}"`)}
         </div>
         ${e.prompt ? `<details class="ah-past"><summary>보낸 프롬프트</summary><div class="ah-dim">${esc(e.prompt)}</div></details>` : ''}`;
+}
+function picSettingsHtml(h) {
+    const st2 = h.settings;
+    return `<h3>그림 설정</h3>
+        <span class="ah-lbl">방 구도</span>${chipsHtml('roomView', Object.entries(VIEWS).map(([k, v]) => [k, v[0]]), st2.roomView in VIEWS ? st2.roomView : 'wide')}
+        <span class="ah-lbl">방 그림 모양</span>${chipsHtml('roomSize', Object.entries(ROOM_SIZES).map(([k, v]) => [k, v[0]]), st2.roomSize in ROOM_SIZES ? st2.roomSize : '1536x1024')}
+        <span class="ah-lbl">다시 뽑을 때</span>${chipsHtml('roomKeep', [['1', '이전 방 그림을 이어 그리기'], ['0', '구도를 새로 잡기']], st2.roomKeep ? '1' : '0')}
+        <div class="ah-dim">구도를 바꾼 뒤 처음 뽑을 때는 "구도를 새로 잡기"로 두세요. 이어 그리면 예전 구도를 따라갑니다.</div>
+        <label>구도에 덧붙일 말 (영어 권장)<textarea class="ah-in" name="roomNote" rows="2" placeholder="evening, only the desk lamp is on">${esc(st2.roomNote)}</textarea></label>
+        <details class="ah-past"><summary>고정 프롬프트 (모든 캐릭터 공통)</summary>
+            <div class="ah-dim">시점과 화질을 고정하는 문장이에요. 이 뒤에 모델이 쓴 상황·묘사·배경이 붙습니다.</div>
+            <label>화질 · 공통<textarea class="ah-in" name="fx_quality" rows="3">${esc(S.fixed.quality)}</textarea></label>
+            <label>입은 모습의 시점<textarea class="ah-in" name="fx_outfit" rows="3">${esc(S.fixed.outfit)}</textarea></label>
+            <label>물건 그림의 시점<textarea class="ah-in" name="fx_item" rows="3">${esc(S.fixed.item)}</textarea></label>
+            <div class="ah-row">${btn('fixedReset', '기본값으로', 'ah-pill')}</div>
+        </details>
+        ${btn('savePic', '저장', 'ah-yes ah-wide')}`;
 }
 function houseSettingsHtml(h, ch) {
     return `<h3>${esc(ch.name)}의 집 설정</h3>
@@ -826,6 +901,13 @@ async function act(name, el) {
         case 'memo': { const rec = h.days.find(x => x.date === st.date) || {}; openSheet(`<h3>${dateLabel(st.date)} 메모</h3>${rec.char ? `<div class="ah-reply"><b>${esc(ch.name)}</b>${esc(rec.char)}</div>` : ''}<textarea class="ah-in" name="memo" rows="3" placeholder="그날 한 줄">${esc(rec.note)}</textarea><div class="ah-rowbtn">${btn('dayLine', `${esc(ch.name)}의 한 줄 ${rec.char ? '다시 ' : ''}받기`, 'ah-no')}${btn('saveMemo', '저장', 'ah-yes')}</div>`); return; }
         case 'saveMemo': { const rec = dayRec(h, st.date); rec.note = clip(val('memo'), 1000); if (!rec.note && !rec.char) h.days = h.days.filter(x => x !== rec); save(); closeSheet(); break; }
         case 'house': openSheet(houseSettingsHtml(h, ch)); return;
+        case 'pic': openSheet(picSettingsHtml(h)); return;
+        case 'fixedReset': for (const k of Object.keys(FIXED_DEFAULTS)) { const ta = sheet?.el.querySelector(`[name="fx_${k}"]`); if (ta) ta.value = FIXED_DEFAULTS[k]; } return;
+        case 'savePic': {
+            Object.assign(h.settings, { roomView: chipVals('roomView')[0] || 'wide', roomSize: chipVals('roomSize')[0] || '1536x1024', roomKeep: chipVals('roomKeep')[0] !== '0', roomNote: clip(val('roomNote'), 300) });
+            for (const k of Object.keys(FIXED_DEFAULTS)) S.fixed[k] = clip(val('fx_' + k), 1000) || FIXED_DEFAULTS[k];
+            save(); closeSheet(); toast('success', '그림 설정을 저장했어요'); break;
+        }
         case 'addItem': formPhoto = null; openSheet(itemFormHtml(d.coll)); return;
         case 'addMeal': formPhoto = null; openSheet(mealFormHtml()); return;
         case 'addDate': openSheet(dateFormHtml()); return;
@@ -914,7 +996,14 @@ async function act(name, el) {
         case 'dayLine': if (sheet?.el.querySelector('[name="memo"]')) { const rec = dayRec(h, st.date); rec.note = clip(val('memo'), 1000); save(); closeSheet(); } if (!st.busy.has('day:' + st.date)) askDayLine(st.date); return;
         case 'dry': {
             const ta = sheet?.el.querySelector('[name="prompt"]');
-            if (ta && !ta.value.trim()) { try { ta.value = buildJob(h, genOptions(d.kind, d.id, true)).prompt; } catch (e) { ta.placeholder = e.message; } }
+            if (!ta || ta.value.trim() || ta.dataset.busy) return;
+            try {
+                const job = buildJob(h, genOptions(d.kind, d.id, true));
+                ta.dataset.busy = '1'; ta.placeholder = S.writer && job.task ? '모델이 프롬프트를 쓰는 중…' : '';
+                const text = await finalPrompt(h, job);
+                if (!ta.value.trim()) ta.value = text;
+            } catch (e) { ta.placeholder = e.message; }
+            delete ta.dataset.busy;
             return;
         }
         case 'runGen': if (startGenerate(genOptions(d.kind, d.id, false))) { closeSheet(); if (d.kind !== 'item') { st.tab = d.kind === 'room' ? 'home' : 'album'; st.page = null; st.filter = 'all'; } render(); } return;
@@ -1017,7 +1106,9 @@ function settingsHtml() {
         <label>넣는 깊이 (0 = 맨 아래)<input type="number" class="text_pole" id="ah_depth" min="0" max="100"></label>
         <label class="checkbox_label"><input type="checkbox" id="ah_remark"><span>넣어 주면 캐릭터가 한마디 (넣을 때마다 모델 1번)</span></label>
         <label>한마디 언어<select class="text_pole" id="ah_lang"><option value="ko">한국어</option><option value="en">English</option></select></label>
-        <label>한마디에 쓸 연결 프로필<select class="text_pole" id="ah_profile"></select></label>
+        <label class="checkbox_label"><input type="checkbox" id="ah_writer"><span>이미지 프롬프트를 모델이 쓰기 (뽑을 때마다 모델 1번)</span></label>
+        <label class="checkbox_label"><input type="checkbox" id="ah_wchat"><span>프롬프트를 쓸 때 최근 대화 6개도 읽기</span></label>
+        <label>한마디·이미지 프롬프트에 쓸 연결 프로필<select class="text_pole" id="ah_profile"></select></label>
         <hr>
         <label>집 화면 색<select class="text_pole" id="ah_theme"><option value="auto">실리태번 테마에 맞춤</option><option value="light">밝게</option><option value="dark">어둡게</option></select></label>
         <label>이미지 API<select class="text_pole" id="ah_provider"><option value="openai">OpenAI</option><option value="gemini">Gemini</option></select></label>
@@ -1046,7 +1137,7 @@ function bindSettings() {
         else $e.val(S[key]).on('change input', () => { S[key] = type === 'num' ? Number($e.val()) || 0 : String($e.val()).trim(); save(); showProvider(); });
     };
     const showProvider = () => $('#athome_settings [data-p]').each((_, el) => $(el).toggle(el.dataset.p === S.provider));
-    bind('#ah_inject', 'inject', 'check'); bind('#ah_depth', 'injectDepth', 'num'); bind('#ah_remark', 'remark', 'check'); bind('#ah_lang', 'remarkLang');
+    bind('#ah_inject', 'inject', 'check'); bind('#ah_depth', 'injectDepth', 'num'); bind('#ah_remark', 'remark', 'check'); bind('#ah_writer', 'writer', 'check'); bind('#ah_wchat', 'writerChat', 'check'); bind('#ah_lang', 'remarkLang');
     bind('#ah_provider', 'provider'); bind('#ah_okey', 'openaiKey'); bind('#ah_omodel', 'openaiModel'); bind('#ah_quality', 'quality'); bind('#ah_obase', 'openaiBase');
     bind('#ah_theme', 'theme'); $('#ah_theme').on('change', () => render());
     bind('#ah_gkey', 'geminiKey'); bind('#ah_gmodel', 'geminiModel');
@@ -1105,6 +1196,6 @@ jQuery(async () => {
         if (S.houses[oldAvatar] && !S.houses[newAvatar]) { S.houses[newAvatar] = S.houses[oldAvatar]; delete S.houses[oldAvatar]; c.saveSettingsDebounced(); }
     });
     refreshPrompt();
-    globalThis.AtHome = { version: VERSION, state: st, settings: () => S, house, open: () => { open(); }, buildJob, stateText, refreshPrompt };
+    globalThis.AtHome = { version: VERSION, composePrompt, finalPrompt, state: st, settings: () => S, house, open: () => { open(); }, buildJob, stateText, refreshPrompt };
     console.log(`[At Home] v${VERSION} 준비됨`);
 });
