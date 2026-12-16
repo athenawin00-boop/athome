@@ -2,7 +2,7 @@
  * 게임이 아니다: 게이지·레벨·알림·재촉이 없다. 그림은 "뽑기"를 누를 때만 만든다. */
 
 const MODULE = 'at_home';
-const VERSION = '0.7.0';
+const VERSION = '0.7.1';
 const PROMPT_KEY = 'at_home_state';
 const MAX_JOBS = 2;
 const ctx = () => SillyTavern.getContext();
@@ -178,6 +178,18 @@ function latest(h, kind) {
 }
 function faces(h) {
     return h.album.filter(e => e.reference && e.status === 'done' && e.file).sort((a, b) => b.created_at - a.created_at).slice(0, 4).map(e => e.file);
+}
+const KIND_EN = { outfit: 'outfit picture', room: 'room view', item: 'object picture', free: 'scene', upload: 'photo' };
+/** 사진에 붙은 태그: 직접 적은 것이 있으면 그것, 없으면 들어간 물건 이름에서 만든다 */
+function tagsOf(h, e) { return Array.isArray(e.tags) ? e.tags : namesOf(h, e.item_ids); }
+/** AI가 읽는 한 줄: 무슨 사진인지 */
+function tagLine(h, e) {
+    const t = tagsOf(h, e);
+    return `[${KIND_EN[e.kind] || 'picture'}${e.reference ? ', face reference' : ''}${e.favorite ? ', favourite' : ''}] ${e.caption || ''}${t.length ? ` | tags: ${t.join(', ')}` : ''}${e.desc ? ` | ${clip(e.desc, 200)}` : ''}`.trim();
+}
+function albumText(h, n = 5) {
+    const list = h.album.filter(e => e.status === 'done' && e.file).sort((a, b) => b.created_at - a.created_at).slice(0, n);
+    return list.length ? 'Pictures kept in the album (newest first):\n' + list.map(e => `- ${dayOf(e.created_at)} ${tagLine(h, e)}`).join('\n') : '';
 }
 function lastReply(h) {
     const all = [];
@@ -412,6 +424,7 @@ function stateText(h, withMeals = true) {
     const o = todayOutfit(h);
     if (o && namesOf(h, o.item_ids).length) out.push('Wearing today: ' + namesOf(h, o.item_ids).join(', ') + (o.note ? ` (${o.note})` : ''));
     if (books.length) out.push('Belongings: ' + books.slice(-40).map(b => describe(b) + (b.author ? ` by ${b.author}` : '')).join('; '));
+    if (withMeals && albumText(h, 3)) out.push(albumText(h, 3));
     if (withMeals) {
         const meals = h.meals.filter(m => Date.now() - m.created_at < 3 * 864e5).slice(-3);
         if (meals.length) out.push('Recent meals from {{user}}: ' + meals.map(m => `${dayOf(m.created_at)} ${m.text || 'a meal'}${m.together ? ' (ate together)' : ''}`).join('; '));
@@ -534,7 +547,7 @@ async function writeBody(h, job) {
     const recent = S.writerChat ? (c.chat || []).filter(m => !m.is_system && m.mes).slice(-6).map(m => `${m.is_user ? '{{user}}' : '{{char}}'}: ${clip(String(m.mes).replace(/<[^>]+>/g, ' '), 600)}`).join('\n') : '';
     const prompt = [
         await sheetOfChar(),
-        `<home>\n${stateText(h, false)}${h.settings.look ? `\nLooks note from {{user}}: ${h.settings.look}` : ''}\n</home>`,
+        `<home>\n${stateText(h, false)}${h.settings.look ? `\nLooks note from {{user}}: ${h.settings.look}` : ''}${albumText(h) ? '\n' + albumText(h) : ''}\n</home>`,
         recent ? `<recent_chat>\n${recent}\n</recent_chat>` : '',
         `<fixed_part_already_decided>\n${job.fixed}\n</fixed_part_already_decided>`,
         `<request>\n${job.task}\n</request>`,
@@ -546,7 +559,7 @@ async function writeBody(h, job) {
 async function finalPrompt(h, job) {
     if (job.prompt) return job.prompt;                 // 직접 고친 프롬프트나 고쳐 뽑기는 그대로
     if (S.writer && job.task) {
-        try { return composePrompt(job, await writeBody(h, job)); }
+        try { job.written = await writeBody(h, job); return composePrompt(job, job.written); }
         catch (e) { console.warn('[At Home] 이미지 프롬프트 쓰기 실패', e); toast('warning', '모델이 프롬프트를 쓰지 못해서 기본 문장으로 뽑아요.'); }
     }
     return composePrompt(job, job.body);
@@ -626,7 +639,7 @@ function startGenerate(o) {
     save(); render();
     (async () => {
         let p = null, err = null;
-        try { job.prompt = await finalPrompt(h, job); entry.prompt = job.prompt; const got = await callImageApi(job); if (got.path) p = got.path; else { const img = await compact(got); p = await uploadB64(img.b64, img.format, entry.id); } }
+        try { job.prompt = await finalPrompt(h, job); entry.prompt = job.prompt; const got = await callImageApi(job); entry.desc = job.written || job.body || ''; entry.tags = [...new Set([(job.kind === 'outfit' || /reference photo of/.test(job.fixed || '')) ? subj()?.name : '', ...namesOf(h, job.item_ids)].filter(Boolean))]; if (got.path) p = got.path; else { const img = await compact(got); p = await uploadB64(img.b64, img.format, entry.id); } }
         catch (e) { err = clip(e?.message || String(e), 500); console.error('[At Home] 그림 뽑기 실패', e); }
         st.jobs.delete(entry.id);
         if (!h.album.includes(entry)) { if (p) { entry.file = null; dropFile(h, p); } return; }   // 기다리는 사이에 지움
@@ -634,7 +647,7 @@ function startGenerate(o) {
             entry.file = p; entry.status = 'done';
             if (job.kind === 'item') { const f = findItem(h, job.item_ids[0]); if (f) { const old = f.it.image; f.it.image = p; dropFile(h, old); } }
             toast('success', `그림이 나왔어요: ${entry.caption || KINDS[entry.kind]}`);
-        } else { entry.status = 'failed'; entry.error = err; toast('error', '그림을 뽑지 못했어요. ' + err); }
+        } else { h.album = h.album.filter(x => x !== entry); toast('error', '그림을 뽑지 못했어요. ' + err); }   // 실패한 것은 앨범에 남기지 않는다
         save(); render(); refreshSheet();
     })();
     return true;
@@ -642,9 +655,9 @@ function startGenerate(o) {
 function failStaleJobs() {
     let n = 0;
     for (const h of Object.values(S.houses)) for (const e of h.album || []) {
-        if (e.status === 'pending' && !st.jobs.has(e.id)) { e.status = 'failed'; e.error = '뽑는 중에 화면이 새로고침됐어요'; n++; }
+        if ((e.status === 'pending' && !st.jobs.has(e.id)) || e.status === 'failed') { e.status = 'drop'; n++; }
     }
-    if (n) ctx().saveSettingsDebounced();
+    if (n) { for (const h of [...Object.values(S.houses), ...(S.archive || []).map(a => a.house)]) if (h.album) h.album = h.album.filter(e => e.status !== 'drop'); ctx().saveSettingsDebounced(); }
 }
 
 /* ───────── 하루 기록 ───────── */
@@ -1137,6 +1150,8 @@ function shotSheetHtml(h, id) {
     if (e.status === 'failed') return `<h3>뽑지 못했어요</h3><div class="ah-big">${esc(e.error)}</div><details class="ah-past"><summary>보낸 프롬프트</summary><div class="ah-dim">${esc(e.prompt)}</div></details>${btn('delShot', `${icon('fa-trash')} 지우기`, 'ah-pill', `data-id="${id}"`)}`;
     return `<img class="ah-full" src="${src(e.file)}" alt="">
         <label>제목<input class="ah-in" name="caption" data-shot="${id}" value="${esc(e.caption)}"></label>
+        <label>태그 (쉼표로 구분)<input class="ah-in" data-shottags="${id}" value="${esc(tagsOf(h, e).join(', '))}" placeholder="누가, 무엇이, 어디서"></label>
+        <label>무슨 사진인지 (AI가 읽는 설명)<textarea class="ah-in" rows="2" data-shotdesc="${id}" placeholder="예: 창가 소파에서 책 읽는 모습">${esc(e.desc)}</textarea></label>
         <div class="ah-dim">${KINDS[e.kind] || ''} · ${dayOf(e.created_at)}</div>
         <div class="ah-row ah-wrap">
             ${btn('fav', `${icon('fa-star')} ${e.favorite ? '즐겨찾기 빼기' : '즐겨찾기'}`, `ah-pill ${e.favorite ? 'ah-sel' : ''}`, `data-id="${id}"`)}
@@ -1200,7 +1215,7 @@ async function act(name, el, fromSheet = false) {
         case 'seedSkip': h.seeded = true; save(); break;
         case 'refUpload': {
             const b64 = await pickPhoto(); if (!b64) return;
-            const e = { id: newId(), created_at: Date.now(), file: null, kind: 'upload', source: 'uploaded', prompt: '', caption: `${ch.name} 기준 사진`, item_ids: [], status: 'done', error: null, reference: true, favorite: false };
+            const e = { id: newId(), created_at: Date.now(), file: null, kind: 'upload', source: 'uploaded', prompt: '', caption: `${ch.name} 기준 사진`, tags: [ch.name, '얼굴'], desc: `${ch.name}'s face, used as the reference for drawing`, item_ids: [], status: 'done', error: null, reference: true, favorite: false };
             try { e.file = await uploadB64(b64, 'jpg', e.id); } catch (err) { return toast('error', err.message); }
             h.album.push(e); save(); toast('success', '기준 사진으로 넣었어요'); st.force = true; render(); st.force = false; return;
         }
@@ -1357,7 +1372,7 @@ async function act(name, el, fromSheet = false) {
             const b64 = await pickPhoto(); if (!b64) return;
             const e = { id: newId(), created_at: Date.now(), file: null, kind: 'upload', source: 'uploaded', prompt: '', caption: '', item_ids: [], status: 'done', error: null, reference: false, favorite: false };
             try { e.file = await uploadB64(b64, 'jpg', e.id); } catch (err) { return toast('error', err.message); }
-            h.album.push(e); save(); closeSheet(); st.tab = 'album'; st.page = null; st.filter = 'all'; break;
+            h.album.push(e); save(); st.tab = 'album'; st.page = null; st.filter = 'all'; render(); curAct = null; sheetStack = []; openSheet(shotSheetHtml(h, e.id), ['shot', e.id], { name: 'shot', data: { id: e.id } }); toast('info', '무슨 사진인지 태그와 설명을 적어 두면 AI가 알아봐요.'); return;
         }
         case 'fav': { const e = h.album.find(x => x.id === d.id); if (e) { e.favorite = !e.favorite; save(); refreshSheet(); } break; }
         case 'ref': { const e = h.album.find(x => x.id === d.id); if (e) { e.reference = !e.reference; save(); refreshSheet(); } break; }
@@ -1371,7 +1386,7 @@ async function act(name, el, fromSheet = false) {
         case 'avatarRef': {
             try {
                 const u = await toDataUrl(ch.isUser ? `/User Avatars/${encodeURIComponent(personaAvatar)}` : `/characters/${encodeURIComponent(ch.avatar)}`);
-                const e = { id: newId(), created_at: Date.now(), file: null, kind: 'upload', source: 'uploaded', prompt: '', caption: `${ch.name} 아바타`, item_ids: [], status: 'done', error: null, reference: true, favorite: false };
+                const e = { id: newId(), created_at: Date.now(), file: null, kind: 'upload', source: 'uploaded', prompt: '', caption: `${ch.name} 아바타`, tags: [ch.name, '얼굴'], desc: `${ch.name}'s avatar, used as the face reference`, item_ids: [], status: 'done', error: null, reference: true, favorite: false };
                 e.file = await uploadB64(u.split(',')[1], 'png', e.id);
                 h.album.push(e); save(); toast('success', '아바타를 기준 사진으로 넣었어요');
             } catch (e) { toast('error', '아바타를 가져오지 못했어요'); }
@@ -1415,6 +1430,8 @@ function wire(el) {
             setValue(t.dataset.scope, t.dataset.key, t.value); return;
         }
         if (t.dataset.field === 'note') { const v = clip(t.value, 1000); const rec = dayRec(h, st.date); rec.note = v; if (!rec.note && !rec.char) h.days = h.days.filter(x => x !== rec); save(); }
+        if (t.dataset.shottags) { const e3 = h.album.find(x => x.id === t.dataset.shottags); if (e3) { e3.tags = t.value.split(/[,，、]/).map(x => clip(x, 30)).filter(Boolean).slice(0, 12); save(); } return; }
+        if (t.dataset.shotdesc) { const e4 = h.album.find(x => x.id === t.dataset.shotdesc); if (e4) { e4.desc = clip(t.value, 400); save(); } return; }
         if (t.dataset.shot) { const e2 = h.album.find(x => x.id === t.dataset.shot); if (e2) { e2.caption = clip(t.value, 60); save(); render(); } }
     });
 }
